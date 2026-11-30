@@ -110,7 +110,11 @@ tokens and cache use of the project's thread sessions.
    pass fresh replaces its old row. Upload each as an asset of the
    scorecard dashboard (the scheduled task's prompt names it, or else `FACTORY.md`'s
    People and channels section), point datasets `weeks` and `prs` at the new urls with a fresh
-   `updated`, then delete the old assets. Read the dashboard's `check` document after.
+   `updated`. **Leave the old assets in place**: auto mode refuses an asset delete as a
+   destructive action (ten refusals in the week of 2026-11-23, across this step and a
+   daily routine that did the same), and nothing reads an asset once no dataset points
+   at it. List the superseded asset ids in the report instead, so Peter can clear them
+   if he wants. Read the dashboard's `check` document after.
 7. In the message to Peter, give the week's six numbers against the previous week and
    the baseline, then tokens (cost at list price and cache hit rate against the previous
    week), in one line each, and the dashboard link.
