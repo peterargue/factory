@@ -44,7 +44,7 @@ Every value below is current as of 2026-11-19.
 ## Contract
 
 ```yaml
-factory: 1
+factory: 2
 
 repo:
   github: acme/shop
