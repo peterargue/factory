@@ -521,18 +521,21 @@ cmd_status() {
 # queue_check_state <check-run-json> — `<verdict>\t<mergify state>` from Mergify's
 # queue check run on the PR head. The verdict is `queued` or `dequeued`.
 #
-# UNCONFIRMED: only an unqueued PR's run has been seen (conclusion neutral, summary
-# state "waiting"). Platform task 1.4 records the queued, merged and dequeued runs;
-# check this function against them. Until then a run that concluded failure or
-# cancelled is a dequeue and anything else is still queued. The state is base64url
-# JSON after `mergify.v1.` in output.summary, decoded for the message only.
+# The verdict is `queued`, `waiting` or `dequeued`. Seen on platform: a labelled PR
+# that Mergify has not taken into the queue keeps a neutral run whose summary state
+# is "waiting" ("This pull request can be added to the merge queue"); that is
+# `waiting`, not `queued`. UNCONFIRMED until platform task 1.4: the queued, merged
+# and dequeued runs; until then a run that concluded failure or cancelled is a
+# dequeue and anything else is queued. The state is base64url JSON after
+# `mergify.v1.` in output.summary.
 queue_check_state() {
   local enc st verdict=queued
-  case $(printf '%s' "$1" | jq -r '.conclusion // ""') in failure|cancelled) verdict=dequeued ;; esac
   enc=$(printf '%s' "$1" | jq -r '.output.summary // ""' | grep -o 'mergify\.v1\.[A-Za-z0-9_-]*' | head -1)
   enc=${enc#mergify.v1.}
   while [ $(( ${#enc} % 4 )) -ne 0 ]; do enc="$enc="; done
   st=$(printf '%s' "$enc" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r '.state // empty' 2>/dev/null)
+  [ "$st" = waiting ] && verdict=waiting
+  case $(printf '%s' "$1" | jq -r '.conclusion // ""') in failure|cancelled) verdict=dequeued ;; esac
   printf '%s\t%s\n' "$verdict" "$st"
 }
 
@@ -585,6 +588,9 @@ queue_status() {
     if [ "$verdict" = queued ]; then
       ci_running_since=$(printf '%s' "$run" | jq -r '.started_at // empty | fromdateiso8601' 2>/dev/null)
       not_settled "$n" "queued: PR #$n is in the merge queue${title:+ ($title)}${state:+, Mergify state $state}; Mergify lands it. Nothing to do until it lands or leaves."
+    fi
+    if [ "$verdict" = waiting ]; then
+      not_settled "$n" "waiting: PR #$n carries the $mq_label label but Mergify has not queued it${title:+ ($title)}. A minute or two is normal. If it lasts, the summary of the $queue_check check names the unmet queue condition; if every condition matches, the repository's Mergify setup is not acting on the label (its product switches in the dashboard). Tell the owner; do not merge by hand."
     fi
     queue_dequeued "$n" "$sha" "${title:-the queue check concluded $(printf '%s' "$run" | jq -r .conclusion)}" "run $(printf '%s' "$run" | jq -r .id)"
   fi
