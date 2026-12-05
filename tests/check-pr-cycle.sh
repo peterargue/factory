@@ -41,7 +41,7 @@ method=GET path='' jqf=''
 while [ $# -gt 0 ]; do
   case $1 in
     -X) method=$2; shift 2 ;;
-    -f|-F) shift 2 ;;
+    -f|-F) echo "  $2" >>"$fix/calls"; shift 2 ;;
     --jq) jqf=$2; shift 2 ;;
     --paginate) shift ;;
     *) path=$1; shift ;;
@@ -51,6 +51,8 @@ key=$(printf '%s' "$path" | tr '/?&=:' '_____')
 if [ "$method" != GET ]; then echo "$method $path" >>"$fix/calls"; fi
 f="$fix/$method-$key.json"; [ -f "$f" ] || f="$fix/$key.json"
 [ -f "$f" ] || { [ "$method" != GET ] && { echo '{}'; exit 0; }; echo "stub: no fixture $f" >&2; exit 1; }
+# A fixture starting STUBFAIL: is an API error with the rest as its message.
+if [ "$(head -c9 "$f")" = STUBFAIL: ]; then tail -c +10 "$f" >&2; exit 1; fi
 if [ -n "$jqf" ]; then jq -r "$jqf" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$work/bin/gh"
@@ -75,6 +77,7 @@ commands:
   cwd: .
   gate: test ! -e GATE_FAILS   # a comment the parser must drop
 EOF
+cp FACTORY.md "$work/FACTORY.base"
 git add -A && git commit -qm init
 git remote add origin "$work/origin.git" && git push -q origin main
 git switch -qc work && echo x >x && git add x && git commit -qm x && git push -q -u origin work 2>/dev/null
@@ -84,9 +87,9 @@ run() { "$script" "$@" >"$work/out" 2>&1; echo $?; }
 expect() { # label want got
   if [ "$2" != "$3" ]; then echo "FAIL [$1] exit $3, want $2"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); else echo "ok   [$1]"; fi
 }
-pr_fixture() { # draft head_ref
-  jq -n --arg s "$sha" --argjson d "$1" --arg h "$2" \
-    '{number:7,state:"open",draft:$d,head:{sha:$s,ref:$h},base:{ref:"main"}}' >"$fix/repos_acme_widget_pulls_7.json"
+pr_fixture() { # draft head_ref [labels-json]
+  jq -n --arg s "$sha" --argjson d "$1" --arg h "$2" --argjson l "${3:-[]}" \
+    '{number:7,state:"open",draft:$d,head:{sha:$s,ref:$h},base:{ref:"main"},labels:[$l[] | {name:.}]}' >"$fix/repos_acme_widget_pulls_7.json"
 }
 runs() { printf '{"check_runs":%s}' "$1" >"$fix/repos_acme_widget_commits_${sha}_check-runs_per_page_100.json"; }
 wfruns() { printf '{"workflow_runs":%s}' "$1" >"$fix/repos_acme_widget_actions_runs_head_sha_${sha}_per_page_100.json"; }
@@ -233,6 +236,148 @@ grep -q "DELETE repos/acme/widget/git/refs/heads/work" "$fix/calls" \
   && echo "ok   [merge deletes the branch when asked]" || { echo "FAIL [merge deletes the branch when asked]"; fails=$((fails + 1)); }
 grep -q "PUT repos/acme/widget/pulls/7/merge" "$fix/calls" \
   && echo "ok   [merge goes through REST]" || { echo "FAIL [merge goes through REST]"; fails=$((fails + 1)); }
+grep -q "labels\[\]=queue" "$fix/calls" \
+  && { echo "FAIL [without a merge queue, merge never labels]"; fails=$((fails + 1)); } || echo "ok   [without a merge queue, merge never labels]"
+
+# --- merge queue: merge labels, status reads the queue, unqueue/unready drop the label ---
+# FACTORY.md ci.merge_queue switches these on; the tree's dirtiness does not matter to
+# merge, status, unready or unqueue, so the key is toggled in the working copy.
+ok_if() { # label command...
+  local l=$1; shift
+  if "$@"; then echo "ok   [$l]"; else echo "FAIL [$l]"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); fi
+}
+called() { grep -q -- "$1" "$fix/calls"; }
+queue_key() { # [pre_queue command]
+  cp "$work/FACTORY.base" FACTORY.md
+  if [ -n "${1-}" ]; then printf 'ci:\n  merge_queue: { label: queue, pre_queue: %s }   # D5\n' "$1" >>FACTORY.md
+  else printf 'ci:\n  merge_queue: { label: queue }\n' >>FACTORY.md; fi
+}
+no_queue_key() { cp "$work/FACTORY.base" FACTORY.md; }
+cat >"$work/prequeue.sh" <<'PQ'
+#!/usr/bin/env bash
+echo "$GH_REPO $*" >"$FIXDIR/prequeue-args"
+echo "00161 is held by #12; the next free number is 00163"
+exit "$(cat "$FIXDIR/prequeue-rc")"
+PQ
+chmod +x "$work/prequeue.sh"
+
+queue_key "$work/prequeue.sh queue-check"
+pr_fixture false work
+review clean
+for rc in 1 2; do
+  echo "$rc" >"$fix/prequeue-rc"; : >"$fix/calls"
+  expect "a pre-queue check exiting $rc stops the merge" 5 "$(run merge 7)"
+  ok_if "...and neither labels nor merges (exit $rc)" bash -c '! grep -q "POST\|PUT" "$1"' _ "$fix/calls"
+  ok_if "...and says why (exit $rc)" grep -q "next free number is 00163" "$work/out"
+done
+echo 0 >"$fix/prequeue-rc"; : >"$fix/calls"
+expect "merge with a queue queues" 0 "$(run merge 7 --delete-branch)"
+ok_if "the pre-queue check gets GH_REPO and the PR number" grep -qx "acme/widget queue-check 7" "$fix/prequeue-args"
+ok_if "queueing adds the queue label over REST" called "POST repos/acme/widget/issues/7/labels"
+ok_if "...the label named in FACTORY.md" called "labels\[\]=queue"
+ok_if "queueing never merges" bash -c '! grep -q "PUT" "$1"' _ "$fix/calls"
+ok_if "queueing ignores --delete-branch" bash -c '! grep -q "DELETE" "$1"' _ "$fix/calls"
+ok_if "...and says so" grep -q "delete-branch.*ignored" "$work/out"
+ok_if "queueing says Mergify lands it" grep -q "queued #7; Mergify lands it" "$work/out"
+queue_key
+rm -f "$fix/prequeue-args"; : >"$fix/calls"
+expect "merge with a queue and no pre-queue check" 0 "$(run merge 7)"
+ok_if "...labels without running one" bash -c 'grep -q "labels\[\]=queue" "$1" && [ ! -e "$2" ]' _ "$fix/calls" "$fix/prequeue-args"
+echo 'STUBFAIL:HTTP 403: Resource not accessible' >"$fix/POST-repos_acme_widget_issues_7_labels.json"
+expect "a label that cannot be added is not a queued PR" 3 "$(run merge 7)"
+rm "$fix/POST-repos_acme_widget_issues_7_labels.json"
+review findings
+expect "the queue keeps merge's review check" 5 "$(run merge 7)"
+review clean
+no_queue_key; printf 'ci:\n  merge_queue: { pre_queue: x }\n' >>FACTORY.md
+expect "a merge_queue with no label is a setup error" 2 "$(run merge 7)"
+queue_key
+
+# unqueue and unready take the PR out of the queue; a 404 means it was not in it.
+: >"$fix/calls"
+expect "unqueue" 0 "$(run unqueue 7)"
+ok_if "unqueue removes the queue label" called "DELETE repos/acme/widget/issues/7/labels/queue"
+ok_if "unqueue leaves the draft state alone" bash -c '! grep -q "convert_to_draft\|pr ready" "$1"' _ "$fix/calls"
+echo 'STUBFAIL:gh: Label does not exist (HTTP 404)' >"$fix/DELETE-repos_acme_widget_issues_7_labels_queue.json"
+expect "unqueue on a PR that is not queued" 0 "$(run unqueue 7)"
+echo 'STUBFAIL:gh: Server Error (HTTP 502)' >"$fix/DELETE-repos_acme_widget_issues_7_labels_queue.json"
+expect "unqueue that cannot remove the label fails" 3 "$(run unqueue 7)"
+rm "$fix/DELETE-repos_acme_widget_issues_7_labels_queue.json"
+pr_fixture false work '["queue"]'; : >"$fix/calls"
+expect "unready with a queue" 0 "$(run unready 7)"
+ok_if "unready removes the queue label" called "DELETE repos/acme/widget/issues/7/labels/queue"
+ok_if "unready still marks the PR draft" called "convert_to_draft"
+no_queue_key; : >"$fix/calls"
+expect "unqueue without a queue is a no-op" 0 "$(run unqueue 7)"
+expect "unready without a queue" 0 "$(run unready 7)"
+ok_if "without a queue, nothing touches a queue label" bash -c '! grep -q "labels/queue" "$1"' _ "$fix/calls"
+
+# status on a labelled PR reads Mergify's check run, not CI. Each dequeue is a fix
+# round; the cap is lifted here and tested on its own below.
+queue_key
+export PR_CYCLE_MAX_FIX_ROUNDS=9
+mq_run() { # conclusion-or-null status title [summary]
+  jq -n --arg c "$1" --arg st "$2" --arg t "$3" --arg sm "${4-}" \
+    '{id:90,name:"Mergify Merge Queue",app:{slug:"mergify"},status:$st,conclusion:(if $c == "null" then null else $c end),
+      started_at:"2020-01-01T00:00:00Z",html_url:"m",output:{title:$t,summary:$sm}}'
+}
+queued_summary="<span itemprop=\"mergify-state\">mergify.v1.$(printf '{"state":"waiting"}' | base64 | tr '+/' '-_' | tr -d '=')</span>"
+runs "[{\"id\":10,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"},$(mq_run null in_progress "The pull request is queued" "$queued_summary")]"
+wfruns '[{"status":"completed","conclusion":"success"}]'
+pr_fixture false work '["queue"]'
+echo '[]' >"$fix/repos_acme_widget_issues_7_events_per_page_100.json"
+expect "status on a queued PR says not yet" 7 "$(run status 7)"
+ok_if "...names it queued" grep -q "queued" "$work/out"
+ok_if "...with a backstop" grep -q "recheck-in:" "$work/out"
+runs "[$(mq_run neutral completed "Waiting for conditions" "$queued_summary")]"
+expect "a labelled PR whose queue check is neutral is still queued" 7 "$(run status 7)"
+runs "[{\"id\":10,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"},$(mq_run failure completed "The batch failed its checks")]"
+expect "a failed queue check is a dequeue" 1 "$(run status 7)"
+ok_if "...that names Mergify's reason" grep -q "dequeued: The batch failed its checks" "$work/out"
+runs "[$(mq_run cancelled completed "Removed by a push")]"
+expect "a cancelled queue check is a dequeue" 1 "$(run status 7)"
+ok_if "...that names Mergify's reason" grep -q "dequeued: Removed by a push" "$work/out"
+# Mergify took the label off: still a dequeue, though the PR no longer carries it.
+pr_fixture false work '[]'
+runs "[$(mq_run neutral completed "Waiting for conditions")]"
+echo '[{"event":"labeled","label":{"name":"queue"},"actor":{"login":"peterargue"}},
+       {"event":"unlabeled","label":{"name":"queue"},"actor":{"login":"mergify[bot]"}}]' \
+  >"$fix/repos_acme_widget_issues_7_events_per_page_100.json"
+expect "a label Mergify removed is a dequeue" 1 "$(run status 7)"
+ok_if "...that says so" grep -q "dequeued:" "$work/out"
+# Taken out by the agent (unqueue): back to reading CI.
+echo '[{"event":"labeled","label":{"name":"queue"},"actor":{"login":"peterargue"}},
+       {"event":"unlabeled","label":{"name":"queue"},"actor":{"login":"peterargue"}}]' \
+  >"$fix/repos_acme_widget_issues_7_events_per_page_100.json"
+runs '[{"id":10,"name":"Go","status":"completed","conclusion":"success","html_url":"u"}]'
+expect "an unqueued PR is read for CI again" 0 "$(run status 7)"
+# A queue check that failed on an unlabelled PR is the queue's state, not a CI check.
+runs "[{\"id\":10,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"},$(mq_run failure completed "x")]"
+expect "Mergify's check run never turns CI red" 0 "$(run status 7)"
+no_queue_key
+pr_fixture false work '["queue"]'
+runs "[$(mq_run failure completed "The batch failed its checks")]"
+wfruns '[{"status":"completed","conclusion":"success"}]'
+expect "without a queue, a labelled PR is read for CI as today" 1 "$(run status 7)"
+ok_if "...and never called queued or dequeued" bash -c '! grep -q "queued" "$1"' _ "$work/out"
+queue_key
+pr_fixture false work '["queue"]'
+runs "[$(mq_run failure completed "Batch 2 failed")]"
+expect "a dequeue past the fix-round cap asks the user" 6 "$(PR_CYCLE_MAX_FIX_ROUNDS=0 run status 7)"
+unset PR_CYCLE_MAX_FIX_ROUNDS
+# Landed. merged when the head is in the base, merged-stale when a push missed the batch.
+jq -n --arg s "$sha" '{number:7,state:"closed",merged:true,merged_at:"2026-12-06T10:00:00Z",draft:false,
+  head:{sha:$s,ref:"work"},base:{ref:"main"},labels:[{name:"queue"}]}' >"$fix/repos_acme_widget_pulls_7.json"
+echo '{"status":"behind"}' >"$fix/repos_acme_widget_compare_main...$sha.json"
+expect "status on a landed PR" 8 "$(run status 7)"
+ok_if "...says merged" grep -q "merged:" "$work/out"
+echo '{"status":"identical"}' >"$fix/repos_acme_widget_compare_main...$sha.json"
+expect "status on a landed PR whose head is the base" 8 "$(run status 7)"
+echo '{"status":"diverged"}' >"$fix/repos_acme_widget_compare_main...$sha.json"
+expect "a merged PR whose head missed the batch" 1 "$(run status 7)"
+ok_if "...is merged-stale" grep -q "merged-stale" "$work/out"
+no_queue_key
+pr_fixture false work
 
 # --- open ------------------------------------------------------------------------
 echo body >"$work/body.md"
