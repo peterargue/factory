@@ -65,6 +65,7 @@ ci:
   cycle: factory:pr-cycle        # the plugin's scripts/pr-cycle.sh: gate, open draft, ship, merge
   max_fix_rounds: 2              # CI failures per PR before asking; PR_CYCLE_MAX_FIX_ROUNDS
   expected_minutes: 30           # typical CI wall time; pr-cycle.sh status sets its backstop from it
+  merge_queue: none              # none: pr-cycle.sh merge merges. { label: queue, pre_queue: <command> }: after `<command> <pr>` passes, merge labels the PR and Mergify lands it
   wait: factory:wait-ci           # legacy blocking watch (GraphQL, polls): local CLI only; prefer pr-cycle.sh status on PR events
   signal_workflow: .github/workflows/factory-signal.yml   # copy of templates/factory-signal.yml; labels red CI and review findings
   tender: factory:tend-pr        # skill the GitHub-triggered scheduled task runs on a labelled PR; `none` if no task is set up
