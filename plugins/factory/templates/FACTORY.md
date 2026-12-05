@@ -21,7 +21,7 @@ Every value below is current as of <date>.
 ## Contract
 
 ```yaml
-factory: 1                       # contract version; bump when a heading is added or renamed
+factory: 2                       # contract version; bump when a heading or key is added or renamed
 
 repo:
   github: <owner>/<repo>
@@ -88,6 +88,16 @@ acceptance:                      # what the verify-acceptance verifier needs to 
   db_read: none                  # read-only database access
   production: never              # the verifier never touches production
   stop: none                     # what tears down serve or serve_bearer
+
+projects:                        # factory:shape-project and factory:drive-project; format in the plugin's reference/project-map.md
+  max_active: 3                  # Linear projects labelled factory:driven at once
+  max_open_prs: 3                # per driven project
+  max_features_building: 1       # per driven project, via implement-feature
+  no_progress_breaker: 3         # runs in a row with no progress before the owner is told
+  merge_low_risk: false          # true: the driver merges low-risk PRs once gate, review and verification pass
+  gate_host: ci                  # where an unattended run's gate runs: mac (Remote Control on the owner's Mac) | ci
+  people_messages: review        # review: the owner approves each drafted message first | send | none
+  risk_paths: []                 # globs that make any PR touching them high risk (UI, API/MCP, money, auth)
 
 memory:                          # where facts live; the factory's MEMORY-MAP.md says what each place owns
   knowledge_base: none           # business facts (a repo or wiki), if any

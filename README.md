@@ -13,11 +13,12 @@ Everything runs as native Claude Code (CLI, cloud sessions, scheduled tasks and
 
 | Path | What |
 |---|---|
-| `plugins/factory/skills/` | `spec-feature`, `spec-issue`, `execute-issue`, `implement-feature`, `verify-acceptance`, `run-rollout`, `review-sessions`, `tend-pr` (one fix round on a PR the signal workflow flagged), plus `init` (join a repo) and `doctor` (check it still conforms), invoked as `factory:<name>` |
+| `plugins/factory/skills/` | `spec-feature`, `spec-issue`, `execute-issue`, `implement-feature`, `verify-acceptance`, `run-rollout`, `review-sessions`, `tend-pr` (one fix round on a PR the signal workflow flagged), `shape-project` (map and agree a whole Linear project with its owner) and `drive-project` (move an agreed project one step per run), plus `init` (join a repo) and `doctor` (check it still conforms), invoked as `factory:<name>` |
 | `plugins/factory/hooks/` | `deny-stale-pr` (no PR from a head behind its base), `advise-ci-watch` (after a push: ship, subscribe to the PR's events, `pr-cycle.sh status` on each; never a poll), `deny-ai-attribution` (on when `FACTORY.md` sets `ai_attribution: deny`), `deny-unverified-ready` (no PR marked ready without a green gate stamp on HEAD's tree and a scope-judge pass). Each hook does nothing in a repo without `FACTORY.md` |
 | `plugins/factory/scripts/` | `pr-cycle.sh` (gate, open draft, ship, status, handoff, merge; REST-only), `gate-stamp.sh` (runs `commands.gate`, stamps HEAD's tree on green), `scope-judge.sh` (diff vs the PR and its spec, via `claude -p`), `wait-ci.sh` (legacy blocking watch, local CLI only), `pr-review-comments.sh` (all three review endpoints), `scorecard.sh` and `scorecard-dataset.sh` (the weekly factory numbers `review-sessions` publishes), and the two verdict helpers |
 | `plugins/factory/scripts/doctor.sh`, `render-review-workflow.sh` | `factory:doctor`'s checks (`--remote` adds the ruleset and secret); a standalone copy of the reviewer for repos under another owner |
 | `plugins/factory/templates/FACTORY.md` | The contract a new repo fills in |
+| `plugins/factory/reference/project-map.md` | The project map: the Linear document a driven project is shaped into and driven from, its labels and risk tiers |
 | `plugins/factory/templates/init/` | What `factory:init` scaffolds: CI, the review caller, the ruleset, the OpenSpec config, the Approvals section |
 | `plugins/factory/templates/factory-signal.yml` | The signal workflow a repo copies: labels a PR on red CI or review findings |
 | `MEMORY-MAP.md` | Which store owns which fact: the repo, the knowledge base, project memory, codev, `~/.agents` |
@@ -76,6 +77,24 @@ cannot read, and finishes with a clean `factory:doctor`. By hand:
    tender (next section).
 5. Check it: `plugins/factory/scripts/doctor.sh --remote` from the repo, or the
    `factory:doctor` skill, which also checks the tracker.
+
+## Driving whole projects
+
+A Linear project can be carried to done in two skills. `factory:shape-project` is a
+working session with the project's owner: it drafts a **project map** (goal, done
+definition, parts in order, risk, pre-approved rollout classes), walks it through with
+them until they agree, specs the next parts together, and writes the agreed map to
+Linear as the project's ledger. `factory:drive-project` then moves the project one
+action per run (build, verify, merge a low-risk PR, ask for validation, roll out, close
+out), writing the map back each time. The owner is asked only for high-risk validation,
+production steps outside the approved classes, people messages under review, and
+re-shaping. Limits and switches are `FACTORY.md` `projects.*`; the map format is
+`plugins/factory/reference/project-map.md`.
+
+Run both from the session that holds the project's repository and resources. To drive a
+project unattended, add a scheduled task per project (prompt: `Use the
+factory:drive-project skill on the Linear project <name>.`) with a daily schedule and a
+GitHub trigger on pull requests closed, so a merge starts the next step.
 
 ## Event-driven PRs
 
