@@ -109,8 +109,34 @@ cat > "$tmp/sessions/s4.txt" <<'EOF'
 {"ccr":{"id":"session_s4","created_at":"2026-11-09T08:00:00Z","updated_at":"2026-11-15T08:00:00Z","external_metadata":{"usage":{"input_tokens":20,"output_tokens":15,"cache_read_tokens":150,"cache_write_tokens":10,"cost_usd":0.16}}}}
 EOF
 
+# One project map whose run log holds parks on the owner and on someone else, an
+# unpark, a default, a veto, a prep queue line and an idle streak.
+mkdir "$tmp/maps"
+cat > "$tmp/maps/engineering-health.md" <<'EOF'
+## Decisions
+* 2026-11-13T00:00Z r0: parked TAI-9 on Peter | outside the run log, ignored
+## Run log
+* 2026-11-11T12:00Z r1: parked TAI-1 on Peter | duplicate TSG numbers?
+* 2026-11-12T12:00Z r2: unparked TAI-1 | keep the first
+* 2026-11-13 12:00 UTC r3: parked TAI-2 on Zoe | label art
+* 2026-11-17T00:00:00Z r4: parked TAI-3 on owner | criteria stale
+* 2026-11-17T01:00Z r5: default TAI-4 | naming -> snake_case (#12)
+* 2026-11-17T02:00Z r6: veto TAI-4 | naming -> #13
+* 2026-11-17T03:00Z r7: queued TAI-5 | 3 questions answered
+* 2026-11-17T05:00Z r8: started | idle: queue empty | no progress | ended
+* 2026-11-17T06:00Z r9: started | idle: queue empty | no progress | ended
+* 2026-11-17T09:00Z r10: started | build TAI-5 | PR #14 | ended
+* 2026-11-18T00:00Z r11: started | idle: all parked | no progress | ended
+## Change log
+none
+EOF
+
 (cd "$tmp/repo" && SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z --until 2026-11-19T00:00:00Z \
-   --logs --threads "$tmp/threads" --sessions "$tmp/sessions") > "$tmp/out.json"
+   --logs --threads "$tmp/threads" --sessions "$tmp/sessions" --maps "$tmp/maps" --owner peter) > "$tmp/out.json"
+check "parked on the owner"   '.metrics.waits_on_owner | [.parked_owner_hours, .longest_park_hours, .parks]' '[60,48,2]'
+check "parked on others"      '.metrics.waits_on_owner.parked_other_hours' '132'
+check "prep, defaults, vetoes" '.metrics.waits_on_owner | [.queued, .prep_questions, .defaults, .vetoes]' '[1,3,1,1]'
+check "idle hours by reason"  '.metrics.waits_on_owner.idle_hours'        '{"queue_empty":4,"all_parked":24,"other":0}'
 check "window"                '[.since,.until]'                           '["2026-11-12T00:00:00Z","2026-11-19T00:00:00Z"]'
 check "merged in window only" '[.prs[].number] | sort'                    '[1,2]'
 check "into default branch"   '.metrics.into_default'                     '1'
@@ -134,12 +160,14 @@ echo '{"rows":[{"week":"2026-11-05","prs_merged":7},{"week":"2026-11-12","prs_me
 "$dataset" weeks "$tmp/old.json" "$tmp/week.json" > "$tmp/out.json"
 check "dataset keeps old weeks" '[.rows[] | [.week, .prs_merged]]'       '[["2026-11-05",7],["2026-11-12",2]]'
 check "dataset tokens"        '.rows[1] | [.sessions,.tokens_cache_read,.cache_hit_rate,.cost_usd_list]' '[4,1400,0.798,1.71]'
+check "dataset waits"         '.rows[1] | [.parked_owner_hours,.parks_mid_build,.prep_questions,.idle_hours_all_parked]' '[60,2,3,24]'
 
 # Without --threads or --logs those two are unknown, not zero.
 (cd "$tmp/repo" && SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z --until 2026-11-19T00:00:00Z) > "$tmp/out.json"
 check "asks unknown"          '.metrics.asks_of_owner'                    'null'
 check "usage unknown"         '.metrics.usage_window_hits'                'null'
 check "tokens unknown"        '.metrics.tokens'                           'null'
+check "waits unknown"         '.metrics.waits_on_owner'                   'null'
 
 rc=0; (cd "$tmp" && SCORECARD_GH="$tmp/gh" "$script" >/dev/null 2>&1) || rc=$?
 if [ "$rc" = 2 ]; then echo "ok   [no FACTORY.md] exit 2"; else echo "FAIL [no FACTORY.md] exit $rc, want 2"; fail=1; fi

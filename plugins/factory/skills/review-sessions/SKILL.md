@@ -98,12 +98,16 @@ tokens and cache use of the project's thread sessions.
    `list_events` page (kinds `result`, limit 100, paging back with `before_id`) that
    holds a result from before Monday, so the week is not charged for the earlier
    spend; if that is out of reach, the scorecard counts it whole and says so.
-4. **Run it** from the repo checkout, for the Monday-to-Monday UTC week that just ended:
-   `"${CLAUDE_PLUGIN_ROOT}"/scripts/scorecard.sh --since <Mon> --until <next Mon> --logs --threads <scratch>/threads --sessions <scratch>/sessions > <Mon>.json`.
+4. **Save the project maps.** For every Linear project labelled `factory:driven`, or
+   that was during the week, save its `Project map` document's markdown
+   (`get_document`) as `<scratch>/maps/<project>.md`. Their run logs are where the time
+   work waited on the owner is recorded.
+5. **Run it** from the repo checkout, for the Monday-to-Monday UTC week that just ended:
+   `"${CLAUDE_PLUGIN_ROOT}"/scripts/scorecard.sh --since <Mon> --until <next Mon> --logs --threads <scratch>/threads --sessions <scratch>/sessions --maps <scratch>/maps --owner <owner's name as the maps write it> > <Mon>.json`.
    Definitions are in `scorecard.sh --help`; never count by hand.
-5. **Store the week** at `/mnt/project-files/workflow/scorecard/<Mon>.json`, beside the
+6. **Store the week** at `/mnt/project-files/workflow/scorecard/<Mon>.json`, beside the
    earlier weeks.
-6. **Publish.** Download the dashboard's current `weeks` and `prs` files (Artifact read
+7. **Publish.** Download the dashboard's current `weeks` and `prs` files (Artifact read
    of each dataset's asset), then `scorecard-dataset.sh weeks <current weeks file>
    <week files>` and the same with `prs`. Earlier weeks come from the current file, so
    the history survives a run in a project that lacks the older week files; a week you
@@ -115,9 +119,11 @@ tokens and cache use of the project's thread sessions.
    daily routine that did the same), and nothing reads an asset once no dataset points
    at it. List the superseded asset ids in the report instead, so Peter can clear them
    if he wants. Read the dashboard's `check` document after.
-7. In the message to Peter, give the week's six numbers against the previous week and
+8. In the message to Peter, give the week's six numbers against the previous week and
    the baseline, then tokens (cost at list price and cache hit rate against the previous
-   week), in one line each, and the dashboard link.
+   week), then waits on the owner (hours parked on them, the longest park, parks
+   mid-build against questions settled in prep, defaults and vetoes, idle hours by
+   reason), in one line each, and the dashboard link.
 
 ## 4. Deliver
 

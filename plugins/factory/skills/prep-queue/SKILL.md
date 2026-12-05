@@ -67,8 +67,9 @@ start at the top. The owner may name issues or a part to take first.
 6. Write the draft brief (format in the reference) on the issue as `## Ready brief
    (draft)`, with each question already posed in full (below), and label the issue
    `factory:prepped`. If nothing at all is open (criteria hold, no questions, low risk,
-   no rollout), write the brief as final and label `factory:queued` directly: an issue
-   with nothing to ask never needs the owner.
+   no rollout), write the brief as final, label `factory:queued` directly and append
+   `* <UTC time> <run id>: queued <issue> | 0 questions answered` to the run log: an
+   issue with nothing to ask never needs the owner.
 
 A question you cannot pose in full yet, because you do not know enough, means more
 reading, not an ask. If reading cannot settle it, say what is missing in the question.
@@ -107,8 +108,9 @@ question for that issue, numbered, so the owner can answer "1 B, 2 as recommende
      project goes in the map's `## Rollout classes approved`.
 4. Write the final `## Ready brief` (replace the draft heading), label the issue
    `factory:queued` (remove `factory:prepped`, `factory:needs-decision` and
-   `factory:ready`), and add a `## Decisions` line to the map for any answer that binds
-   later issues.
+   `factory:ready`), add a `## Decisions` line to the map for any answer that binds
+   later issues, and append `* <UTC time> prep: queued <issue> | <n> questions answered`
+   to the map's `## Run log` (the scorecard counts questions settled in prep).
 5. Move to the next issue. When the owner stops, leave unfinished issues `factory:prepped`
    with the answers so far written into their draft brief.
 6. End with one line: how many issues are queued now, per project, and how many are
