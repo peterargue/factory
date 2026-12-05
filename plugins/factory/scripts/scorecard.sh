@@ -3,6 +3,7 @@
 # better. review-sessions runs it every Monday and publishes the result.
 #
 #   scorecard.sh [--since ISO] [--until ISO] [--threads DIR] [--sessions DIR] [--logs]
+#                [--maps DIR [--owner NAME]]
 #
 # Prints one JSON object: the week, a `metrics` block and a `prs` list with each
 # merged PR's own numbers, so any figure can be traced to the PRs behind it.
@@ -37,6 +38,15 @@
 #                     tokens), list-price cost, the peak weekly-window utilization any
 #                     rate-limit event reported, and the same token counts by model.
 #                     null without --sessions.
+#   waits_on_owner    From --maps only: how long driven work waited on the owner, read
+#                     from the project maps' run logs by scorecard-waits.sh (parked
+#                     hours on the owner and on others, the longest park, parks asked
+#                     mid-build vs questions answered in prep, defaults and vetoes,
+#                     idle hours by reason). --owner names the owner as the maps write
+#                     it. null without --maps.
+#
+# --maps DIR holds one markdown file per driven project's `Project map` document, as
+# Linear returns it; the caller saves them, like threads.
 #
 # --threads DIR holds one JSON file per project thread, each the `read_thread` result
 # for that thread ({"thread_id", "messages": [{author, created_at, body}...]}). Only
@@ -66,7 +76,7 @@ usage_re='usage limit reached|hit your (usage )?limit|limit will reset at|rate_l
 
 die() { local code=$1; shift; echo "scorecard: $*" >&2; exit "$code"; }
 
-since="" until="" threads="" sessions="" logs=0
+since="" until="" threads="" sessions="" maps="" owner="" logs=0
 while [ $# -gt 0 ]; do
   case $1 in
     --since) since=${2-}; shift 2 ;;
@@ -74,6 +84,8 @@ while [ $# -gt 0 ]; do
     --threads) threads=${2-}; shift 2 ;;
     --sessions) sessions=${2-}; shift 2 ;;
     --logs) logs=1; shift ;;
+    --maps) maps=${2-}; shift 2 ;;
+    --owner) owner=${2-}; shift 2 ;;
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die 2 "unknown argument '$1' (see --help)" ;;
   esac
@@ -92,6 +104,7 @@ review_workflow=$(factory_value review_workflow)
 [ -n "$repo" ] || die 2 "FACTORY.md has no repo.github."
 [ -z "$threads" ] || [ -d "$threads" ] || die 2 "--threads '$threads' is not a directory."
 [ -z "$sessions" ] || [ -d "$sessions" ] || die 2 "--sessions '$sessions' is not a directory."
+[ -z "$maps" ] || [ -d "$maps" ] || die 2 "--maps '$maps' is not a directory."
 
 iso_ok() { date -u -d "$1" +%s >/dev/null 2>&1; }
 [ -n "$until" ] || until=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -277,8 +290,18 @@ if [ -n "$threads" ]; then
           usage_hits: ($hits | length) }')
 fi
 
+wait_stats=null
+if [ -n "$maps" ]; then
+  map_files=()
+  for f in "$maps"/*; do [ -f "$f" ] && map_files+=("$f"); done
+  if [ "${#map_files[@]}" -gt 0 ]; then
+    wait_stats=$("$(dirname "${BASH_SOURCE[0]}")/scorecard-waits.sh" --since "$since" --until "$until" \
+      --owner "$owner" "${map_files[@]}") || die 2 "scorecard-waits.sh failed on $maps."
+  fi
+fi
+
 jq --arg repo "$repo" --arg s "$since" --arg u "$until" --arg db "$default_branch" \
-   --argjson t "$thread_stats" --argjson rh "$review_hits" --argjson ss "$session_stats" '
+   --argjson w "$wait_stats" --argjson t "$thread_stats" --argjson rh "$review_hits" --argjson ss "$session_stats" '
   . as $prs
   | ($prs | map(select(.first_pass != null))) as $ran
   | ($prs | map(select(.rework_pushes != null))) as $rw
@@ -302,6 +325,7 @@ jq --arg repo "$repo" --arg s "$since" --arg u "$until" --arg db "$default_branc
                                  threads: ($t.usage_hits // null), review_runs: $rh,
                                  sessions: ($ss.limit_hits // null) } end),
       tokens: (if $ss == null or $ss.sessions == 0 then null
-               else $ss.tokens + {sessions: $ss.sessions} end)
+               else $ss.tokens + {sessions: $ss.sessions} end),
+      waits_on_owner: $w
     },
     prs: $prs }' <<<"$prs"

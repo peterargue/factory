@@ -37,7 +37,13 @@ jq -s --arg mode "$mode" '
         tokens_input: $m.tokens.input, tokens_output: $m.tokens.output,
         tokens_cache_read: $m.tokens.cache_read, tokens_cache_write: $m.tokens.cache_write,
         cache_hit_rate: $m.tokens.cache_hit_rate, cost_usd_list: $m.tokens.cost_usd_list,
-        peak_window_utilization: $m.tokens.peak_window_utilization })) | sort_by(.week)),
+        peak_window_utilization: $m.tokens.peak_window_utilization,
+        parked_owner_hours: $m.waits_on_owner.parked_owner_hours,
+        longest_park_hours: $m.waits_on_owner.longest_park_hours,
+        parks_mid_build: $m.waits_on_owner.parks, prep_questions: $m.waits_on_owner.prep_questions,
+        defaults_taken: $m.waits_on_owner.defaults, defaults_vetoed: $m.waits_on_owner.vetoes,
+        idle_hours_queue_empty: $m.waits_on_owner.idle_hours.queue_empty,
+        idle_hours_all_parked: $m.waits_on_owner.idle_hours.all_parked })) | sort_by(.week)),
       meta: [{label: "Made by", value: "peterargue/factory plugins/factory/scripts/scorecard.sh, one run per week"},
              {label: "Definitions", value: "scorecard.sh --help"}] }
   else

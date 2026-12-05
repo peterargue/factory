@@ -52,9 +52,11 @@ with who or what found it and why. `none` when empty.
 * <UTC time> <run id>: unparked <issue> | <the answer, one line>
 * <UTC time> <run id>: default <issue> | <question> -> <choice> (<PR>)
 * <UTC time> <run id>: veto <issue> | <default vetoed> -> <follow-up PR>
+* <UTC time> prep: queued <issue> | <n> questions answered
 ```
 
-The `parked`, `unparked`, `default` and `veto` lines are what the scorecard reads to count
+An idle run's action is `idle: queue empty`, `idle: all parked` or `idle: <what it waits
+on>`. The `parked`, `unparked`, `default`, `veto` and `queued` lines, and idle runs, are what the scorecard reads to count
 the time work waited on the owner; write each one as it happens, one per line.
 
 ## Columns

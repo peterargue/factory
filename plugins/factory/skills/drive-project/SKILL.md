@@ -88,7 +88,7 @@ work in flight never waits behind new work.
 | 11 | A part just finished, two or more `## Proposed` entries wait, or the next part needs a decision | Ask for a re-shaping session, in the digest | `shape-project` (with the owner) |
 | 12 | Every part is done or dropped | Close out (below) | — |
 | 13 | No queued issue can start (none queued, or the PR cap is reached) and an issue in map order is `factory:ready` with no draft brief, or its draft is stale | Pre-read it | `prep-queue` (pre-read mode) |
-| 14 | Nothing applies | Idle: record why under the run log line, schedule nothing, and end. That run made no progress | — |
+| 14 | Nothing applies | Idle: the run log action is `idle: queue empty` (nothing queued or prepped to build), `idle: all parked` (everything left waits on an answer) or `idle: <what it waits on>`. Schedule nothing, and end. That run made no progress | — |
 
 **Building the next unit.** In a feature part, the unit is a feature: run
 `implement-feature` on its parent, at most `projects.max_features_building` at once. In a
