@@ -76,13 +76,23 @@ The skill that built the PR (`factory:execute-issue` § CI, `factory:implement-f
 spec rather than the code, or the fix would change an acceptance criterion, that is
 not a fix round: go to step 3's stop, with that as the reason.
 
+**Dequeued by the merge queue.** In a repo with `ci.merge_queue`, `factory:ci-red` also
+means the queue's check run failed: `pr-cycle.sh status <n>` prints `dequeued: <reason>`.
+The red is usually the batch's CI run (a draft PR from a `mergify/merge-queue/` branch);
+root-cause it like red CI. A batch that failed for another PR's change is not this PR's
+fix round: push nothing, and say in your comment which change broke the batch, so the
+owner can queue this PR again.
+
 **Review findings.** Read every finding with `${CLAUDE_PLUGIN_ROOT}/scripts/pr-review-comments.sh <n>`
 and give each one of the three replies `factory:implement-feature` § 6 defines: fixed
 (with the commit), not needed (with evidence), or a question. A question means the PR
 needs a person: finish the replies, then take step 3's stop. A person's
 `changes_requested` review is a finding like any other.
 
-**Then push.** Run the repo's gate (`pr-cycle.sh gate`) if this environment can; if
+**Then push.** If the PR carries the merge queue's label, `pr-cycle.sh unqueue <n>` first,
+so the push never races a landing batch; the PR's owner queues it again. Merge its base
+only to resolve a conflict, to pick up code the fix needs, or when `claude-review.yml`
+changed on the default branch, never just to bring it up to date. Run the repo's gate (`pr-cycle.sh gate`) if this environment can; if
 it cannot (no Docker, wrong toolchain), say so in your comment and let CI be the gate.
 Commit with the issue key the branch carries, and push to the PR's branch. The PR is
 already ready for review, so the push starts CI and the review on its own: do not

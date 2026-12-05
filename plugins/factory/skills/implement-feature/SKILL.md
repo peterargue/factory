@@ -99,6 +99,12 @@ Because it is base-aware, a sub-PR onto `feature/<name>` is measured against the
 branch, so `main` moving does not deny it. The **umbrella PR** is measured against `main` —
 so keep the feature branch merged up with `origin/main` before you open it.
 
+**With `ci.merge_queue` in `FACTORY.md`, behind is no longer stale.** The queue tests every
+PR on the latest base, so the hook, `open` and `ready` refuse only a head that **conflicts**
+with `origin/<base>`, or whose `claude-review.yml` differs from `origin/main`'s (the review
+will not run on it). Merge a base only to resolve one of those, or to pick up code the
+branch needs; the refusal names the remedy, through the feature branch when the base is one.
+
 **3. Integration runs are per-checkout; no port is global.** **Every** checkout — the
 primary included, and every linked worktree wherever it lives — derives its own compose
 project name and volume from its directory name. Linked worktrees also derive their own
@@ -444,13 +450,20 @@ ${CLAUDE_PLUGIN_ROOT}/scripts/pr-cycle.sh ship <n>
 ${CLAUDE_PLUGIN_ROOT}/scripts/pr-cycle.sh status <n>   # first thing on every wake
 ```
 
+**With `ci.merge_queue` in `FACTORY.md`, skip (a) and (b)** unless `open` or `ready` refuses
+(a conflict with the feature branch, or a `claude-review.yml` that changed on `main`) or the
+issue needs code that landed after its branch was cut: the queue tests each sub-PR on the
+latest feature branch. When you do merge, (a) then (b) is still the order, and (c) follows.
+
 Drive every PR with `pr-cycle.sh`, not raw `gh pr` commands: it is REST-only, so it works
 in cloud sessions where `gh pr create/view/checks/ready` get GraphQL 403s. Its header
 lists the subcommands and exit codes.
 
 Every PR opens as a draft and is shipped once, after its last push. CI and `Claude review`
 skip drafts and start on `ready_for_review`, so a push to a ready PR costs a full run. To
-fix findings or a red check: `pr-cycle.sh unready <n>`, push, `gate`, `ship` again.
+fix findings or a red check: `pr-cycle.sh unready <n>`, push, `gate`, `ship` again. With a
+merge queue, `unready` also drops the queue label; before any other push to a PR carrying
+it (the feature branch's own, too), run `pr-cycle.sh unqueue <n>` first.
 
 **CI is event-driven, never watched, always backstopped.** After `ship`, subscribe to the
 PR's activity (`subscribe_pr_activity`), set ONE backstop reminder for the minutes `ship`
@@ -501,8 +514,16 @@ needs a human one.
 
 Merge only after CI is green **and** you've read and dispositioned the review:
 
-Remove the worktree **before** merging — `--delete-branch` cannot delete a branch that is
-checked out in a live worktree, and would orphan it:
+**With `ci.merge_queue` in `FACTORY.md`, `merge` queues the sub-PR and returns** (`queued #<n>`,
+exit `0`) after running the repo's pre-queue check; it has not landed. Merge without
+`--delete-branch` (ignored: the repo deletes the branch on landing) and keep the worktree.
+Run `pr-cycle.sh status <n>` on each PR event: `7` queued, `1` `dequeued: <reason>` or
+`merged-stale` (a fix round, as for red CI), `8` with `merged:` landed. Only on `merged`:
+remove the worktree, record the handoff outputs, move the issue to its done state and start
+the issue that waited on it.
+
+Without a merge queue, remove the worktree **before** merging — `--delete-branch` cannot
+delete a branch that is checked out in a live worktree, and would orphan it:
 
 ```bash
 git worktree remove .claude/worktrees/<issue-token>   # --force only for build artifacts
@@ -612,7 +633,7 @@ at the repo root and `openspec` only runs from it:
 
 ```bash
 # AT THE CHECKOUT ROOT
-git fetch origin && git merge origin/main
+git fetch origin && git merge origin/main   # with ci.merge_queue: only for a conflict, needed code or a changed claude-review.yml
 openspec validate --all
 .claude/scripts/check-change-docs.sh     # what CI's audit-record step runs
 
@@ -673,7 +694,10 @@ review gate is the spec PR; merging to `main` deploys, and that deploy is pre-ap
 (see "Approvals" in `CLAUDE.md`). Hold the merge and hand over instead only when the user
 said they want to merge this feature themselves, or a finding needs their call. Merge with
 `pr-cycle.sh merge <n>` (a merge commit, never admin). Then confirm the deploy is live by matching
-the deploy run's image tag to the merge commit.
+the deploy run's image tag to the merge commit. With `ci.merge_queue`, `merge` only queues the
+umbrella PR: wait for `pr-cycle.sh status <n>` to say `merged`, and match the image tag to the
+batch merge commit it prints (the first commit on `main` whose second parent contains the PR
+head); everything below waits for that too.
 
 **Then sync and archive:** `/opsx:sync` and `/opsx:archive` on a branch off the new
 `main`, as a docs-only PR you merge once green. Never before the umbrella merge: syncing

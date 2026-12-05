@@ -102,6 +102,14 @@ work in flight never waits behind new work.
 | 13 | No queued issue can start (none queued, or the PR cap is reached) and an issue in map order is `factory:ready` with no draft brief, or its draft is stale | Pre-read it | `prep-queue` (pre-read mode) |
 | 14 | Nothing applies | Idle: the run log action is `idle: queue empty` (nothing queued or prepped to build), `idle: all parked` (everything left waits on an answer) or `idle: <what it waits on>`. Schedule nothing, and end. That run made no progress | — |
 
+**With `ci.merge_queue` in `FACTORY.md`, `pr-cycle.sh merge` only queues** (rows 4 and 6):
+the PR lands when the queue's batch passes. Until `pr-cycle.sh status <n>` says `merged`, a
+queued PR is still open (it counts against `projects.max_open_prs`), and rows 7 and 8, the
+worktree cleanup and anything that waited on that PR do not start; the run waits on it like
+CI, with one backstop. `dequeued` is a red PR (row 2), and so is `merged-stale` (its
+missed commits need a follow-up PR). A PR that must be pushed to while queued gets
+`pr-cycle.sh unqueue <n>` first.
+
 **Building the next unit.** In a feature part, the unit is a feature: run
 `implement-feature` on its parent, at most `projects.max_features_building` at once. In a
 bucket part, the unit is one PR's worth of findings from one issue (under
@@ -133,7 +141,8 @@ through a Remote Control session in the repo folder; if the Mac cannot be reache
 two minutes, let CI be the gate for this PR and say so in the run log. `ci` always lets
 CI be the gate.
 
-**Cleanup.** Remove a worktree this run made, once its gate or merge is done, with
+**Cleanup.** Remove a worktree this run made, once its gate or merge is done (with a merge
+queue, once `status` says `merged`), with
 `${CLAUDE_PLUGIN_ROOT}/scripts/worktree-teardown.sh <path>`, run alone. It runs
 `commands.teardown` and removes only clean, pushed worktrees under `worktrees.path`, so
 the owner pre-approves it once; never run the teardown steps by hand.
