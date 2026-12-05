@@ -53,7 +53,19 @@ Stop, saying which, unless all hold:
 Then append `* <UTC time> <run id>: started` to `## Run log`. The run id is this
 session's id, or the time if there is none.
 
+**Status line.** In a project thread, keep the checklist's first line in the form
+`${CLAUDE_PLUGIN_ROOT}/reference/thread-status.md` § 1 gives (`<issue> · working: ...`,
+`waiting on CI: <owner>/<repo>#<n>, backstop <HH:MM> UTC`, `waiting on <owner>: ...`,
+`idle: ...`), and change it on every state change before the turn ends. A run never ends
+with `working` and nothing running.
+
 ## 1. Reconcile
+
+Whatever started this run (the schedule, a chained run, a PR event, a backstop, the
+owner, a stall-watcher nudge), the reconcile comes first, and it reads the real state
+of everything the last status line said it waited on. Never act on what the map or the
+thread remembers about a PR: a PR can be merged, green or red since then, with no event
+having reached you.
 
 Build the current picture; trust systems over the map where they disagree, and fix the
 map:
@@ -96,7 +108,10 @@ bucket part, the unit is one PR's worth of findings from one issue (under
 `branches.pr_size_target`), highest priority first: run `execute-issue` standalone on
 that issue, naming the findings this PR closes. The issue's `## Ready brief` sets its risk tier: write the marker in the PR body. Ship the PR with `pr-cycle.sh ship`, then hand it
 over with `pr-cycle.sh handoff` before the run ends, so the signal workflow and
-`tend-pr` own it between runs.
+`tend-pr` own it between runs. A driver thread that stays with its PR instead
+(subscribes) sets one backstop reminder for the minutes `ship` prints and shows the wait
+in its status line, as `${CLAUDE_PLUGIN_ROOT}/reference/thread-status.md` § 2 says: a
+green result can arrive with no event.
 
 **Questions mid-build.** Brief the builder with the issue's `## Ready brief` and the
 defaults rule in the map reference (`## Defaults taken`). A question the brief does not
@@ -159,8 +174,10 @@ tell the owner (they can reopen it). Any fails: that is a re-shape ask, not a cl
 (a queued issue under the PR cap, an issue to pre-read, a PR to verify or merge),
 schedule a follow-up run of this skill on this project in `projects.chain_minutes`
 minutes (`send_later`, or the scheduler the session has). If nothing is left but waiting
-on the owner, CI or a person, schedule nothing: the event or the owner's answer starts
-the next run.
+on the owner, schedule nothing: their answer starts the next run. If it waits on CI, a
+review, the Mac or a person outside the project, set the one backstop
+`reference/thread-status.md` § 2 names (the event usually wins; the backstop catches a
+lost one), and put the wait and the backstop time in the status line.
 
 Then end the run. Do not wait for CI, a review or the owner.
 
@@ -175,6 +192,7 @@ Then end the run. Do not wait for CI, a review or the owner.
 | "This issue is labelled ready, I'll build it" | Only `factory:queued` issues are built. Pre-read it so the next prep session can queue it. |
 | "A small question came up, I'll ask the owner" | If a follow-up PR could undo every answer, take the default and list it. Ask only for what can't be undone. |
 | "This project is all parked; the other project has work" | A driver works its own project. It idles. |
+| "I'm waiting on CI for #N, so nothing to do until the event" | Recheck it on every wake, and keep one backstop set. A green result can arrive with no event; the owner should never be the one who notices. |
 | "Every gate is green, but auto mode refused the merge" | Record the refusal in the digest. Never route around a refusal. |
 | "I'll fix this red PR myself" | `tend-pr` owns red PRs between runs. Two fixers on one branch collide. |
 | "The map says done, so the issue is done" | Linear, git and the acceptance report say done; fix the map to match. |

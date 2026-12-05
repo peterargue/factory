@@ -13,11 +13,12 @@ Everything runs as native Claude Code (CLI, cloud sessions, scheduled tasks and
 
 | Path | What |
 |---|---|
-| `plugins/factory/skills/` | `spec-feature`, `spec-issue`, `execute-issue`, `implement-feature`, `verify-acceptance`, `run-rollout`, `review-sessions`, `tend-pr` (one fix round on a PR the signal workflow flagged), `shape-project` (map and agree a whole Linear project with its owner), `prep-queue` (settle every open question on the next issues with the owner, ad hoc, and queue them) and `drive-project` (move an agreed project one step per run, building only queued issues), plus `init` (join a repo) and `doctor` (check it still conforms), invoked as `factory:<name>` |
+| `plugins/factory/skills/` | `spec-feature`, `spec-issue`, `execute-issue`, `implement-feature`, `verify-acceptance`, `run-rollout`, `review-sessions`, `tend-pr` (one fix round on a PR the signal workflow flagged), `shape-project` (map and agree a whole Linear project with its owner), `prep-queue` (settle every open question on the next issues with the owner, ad hoc, and queue them) `drive-project` (move an agreed project one step per run, building only queued issues) and `watch-threads` (nudge stalled threads, escalate only what a nudge did not move), plus `init` (join a repo) and `doctor` (check it still conforms), invoked as `factory:<name>` |
 | `plugins/factory/hooks/` | `deny-stale-pr` (no PR from a head behind its base), `advise-ci-watch` (after a push: ship, subscribe to the PR's events, `pr-cycle.sh status` on each; never a poll), `deny-ai-attribution` (on when `FACTORY.md` sets `ai_attribution: deny`), `deny-unverified-ready` (no PR marked ready without a green gate stamp on HEAD's tree and a scope-judge pass). Each hook does nothing in a repo without `FACTORY.md` |
-| `plugins/factory/scripts/` | `pr-cycle.sh` (gate, open draft, ship, status, handoff, merge; REST-only), `gate-stamp.sh` (runs `commands.gate`, stamps HEAD's tree on green), `scope-judge.sh` (diff vs the PR and its spec, via `claude -p`), `wait-ci.sh` (legacy blocking watch, local CLI only), `pr-review-comments.sh` (all three review endpoints), `worktree-teardown.sh` (the one pre-approved way to remove a factory worktree and its dev state), `scorecard.sh`, `scorecard-waits.sh` and `scorecard-dataset.sh` (the weekly factory numbers `review-sessions` publishes, including how long driven work waited on the owner), and the two verdict helpers |
+| `plugins/factory/scripts/` | `pr-cycle.sh` (gate, open draft, ship, status, handoff, merge; REST-only), `pr-state.sh` (one read-only line on where a PR stands, no checkout needed), `gate-stamp.sh` (runs `commands.gate`, stamps HEAD's tree on green), `scope-judge.sh` (diff vs the PR and its spec, via `claude -p`), `wait-ci.sh` (legacy blocking watch, local CLI only), `pr-review-comments.sh` (all three review endpoints), `worktree-teardown.sh` (the one pre-approved way to remove a factory worktree and its dev state), `scorecard.sh`, `scorecard-waits.sh` and `scorecard-dataset.sh` (the weekly factory numbers `review-sessions` publishes, including how long driven work waited on the owner), and the two verdict helpers |
 | `plugins/factory/scripts/doctor.sh`, `render-review-workflow.sh` | `factory:doctor`'s checks (`--remote` adds the ruleset and secret); a standalone copy of the reviewer for repos under another owner |
 | `plugins/factory/templates/FACTORY.md` | The contract a new repo fills in |
+| `plugins/factory/reference/thread-status.md` | The status line every factory thread keeps, the backstop rule for waits, and recheck-on-wake |
 | `plugins/factory/reference/project-map.md` | The project map: the Linear document a driven project is shaped into and driven from, its labels and risk tiers |
 | `plugins/factory/templates/init/` | What `factory:init` scaffolds: CI, the review caller, the ruleset, the OpenSpec config, the Approvals section |
 | `plugins/factory/templates/cloud-gate-setup.sh` | What a repo adds to its cloud environment setup so a thread runs the gate itself (`projects.gate_host: cloud`): starts Docker, fetches CI's Go and Node |
@@ -103,8 +104,11 @@ Nothing in the factory polls GitHub. Two paths cover every PR:
 
 - **Attended.** The session that built a PR ships it with `pr-cycle.sh ship <n>`, which
   marks it ready and labels it `factory:attended`, then subscribes to the PR's activity
-  and ends its turn. CI results and reviews arrive as events, and the session runs
-  `pr-cycle.sh status <n>` once per event; exit `7` means "not settled, end the turn".
+  sets one backstop reminder and ends its turn. CI results and reviews arrive as events,
+  and the session runs `pr-cycle.sh status <n>` first on every wake; exit `7` means "not
+  settled: set the backstop it prints and end the turn", `8` "already merged or closed".
+  The backstop is there because events can be lost: a green result has arrived with no
+  wake at all.
   A local CLI session, which has no event channel, uses `ship <n> --wait` instead.
 - **Unattended.** When no session holds a PR (it ran `pr-cycle.sh handoff <n>`, or a
   person opened it), the repo's signal workflow labels it `factory:ci-red` or
@@ -115,7 +119,21 @@ Nothing in the factory polls GitHub. Two paths cover every PR:
   `ci.max_fix_rounds` the PR is labelled `factory:needs-human` and left alone. The tender
   never merges.
 
-Labels are the only shared state. `factory:attended` and `factory:needs-human` keep the
+Labels are the only shared state between sessions and the tender.
+
+### Status lines and the stall watcher
+
+Every factory thread keeps its checklist's first line as `<work> · <state>`
+(`working: ...`, `waiting on CI: <owner>/<repo>#<n>, backstop <HH:MM> UTC`, `waiting on
+<owner>: ...`, `idle: ...`, `done`), rechecks what it waits on whenever anything wakes it,
+and backs every outside wait with one reminder (`plugins/factory/reference/thread-status.md`).
+
+`factory:watch-threads` checks the project's open threads on a schedule: a thread quiet
+past its backstop, waiting on a PR that already settled (`scripts/pr-state.sh`, which
+needs no checkout), sitting on an owner reply, or `working` with nothing running gets a
+nudge with the facts. The owner hears only about a thread a nudge did not move. Set it up
+as an hourly scheduled task bound to the project's coordinator session, with the prompt
+`Run factory:watch-threads for this project.` `factory:attended` and `factory:needs-human` keep the
 signal workflow off a PR; removing `factory:attended` hands a PR to the tender.
 
 ### Set up the tender (once per repo)

@@ -29,6 +29,8 @@ jobs:
         run: tests/check-head-checks-verdict.sh
       - name: pr-cycle's refusals and verdicts
         run: tests/check-pr-cycle.sh
+      - name: pr-state reads where a PR really stands
+        run: tests/check-pr-state.sh
       - name: The signal workflow labels the right PRs
         run: tests/check-factory-signal.sh
       - name: The ready gate refuses an unverified ready

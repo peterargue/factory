@@ -8,7 +8,7 @@
 #   pr-cycle.sh open  [--base B] --title T --body-file F   push, open a DRAFT PR, print its number
 #   pr-cycle.sh ready <n>                              mark ready (needs a gate stamp for HEAD)
 #   pr-cycle.sh ship  <n>                              ready, mark attended, then hand off to events
-#   pr-cycle.sh status <n>                             one read of CI, on each event; exit code is the verdict
+#   pr-cycle.sh status <n>                             one read of CI, on every wake; exit code is the verdict
 #   pr-cycle.sh ship  <n> --wait                       ready, then wait (no event channel; backgrounded)
 #   pr-cycle.sh wait  <n>                              block until CI settles (polls; local CLI only)
 #   pr-cycle.sh handoff <n>                            stop attending; the GitHub-triggered tender takes over
@@ -35,8 +35,9 @@
 # `gate-stamp.sh --check`. If it is missing, both refuse. No stamp, no ready.
 #
 # EVENTS, NOT POLLING. A cloud session or project thread ships, subscribes to the
-# PR's activity and ends its turn; each CI or review event wakes it, and it runs
-# `status` once. Nothing sleeps. A PR nobody is attending is picked up by the
+# PR's activity, sets one backstop reminder (BACKSTOP, below) and ends its turn;
+# each CI or review event, or the reminder, wakes it, and it runs `status` once.
+# Nothing sleeps. A PR nobody is attending is picked up by the
 # GitHub-triggered scheduled task (skills/tend-pr) when the repo's signal workflow
 # labels it. `wait` remains only for a local session with no event channel.
 #
@@ -56,10 +57,21 @@
 #   5  refused: a precondition failed (no gate stamp, dirty tree, behind base,
 #      unreviewed, spec PR, hook deny) — the message says what to do
 #   6  CI failed and the fix-round cap is reached: ask the user
-#   7  status only: CI has not settled yet; end the turn and wait for the next event
+#   7  status only: CI has not settled yet; set the backstop it names, end the turn
+#   8  status/wait: the PR is already merged or closed; nothing left to wait on
+#
+# BACKSTOP. An event is not guaranteed: a green CI result can arrive with no wake at
+# all (2026-12-05: platform#1545 went green at 17:42 and its thread heard nothing
+# until the owner asked at 17:51). So every exit 7 prints `recheck-in: <minutes>`,
+# from FACTORY.md ci.expected_minutes and how long the run has been going, and the
+# caller sets ONE reminder (send_later) for then. That is a backstop, not a poll: the
+# event usually wins and the reminder finds nothing to do. When every check is done
+# but the workflow run has not flipped to completed yet (GitHub lags a second or two
+# behind its last check), status re-reads once after PR_CYCLE_SETTLE_GRACE seconds.
 #
 # Tunables: PR_CYCLE_INTERVAL (wait's poll seconds, 30), PR_CYCLE_TIMEOUT (seconds, 2700),
-# PR_CYCLE_MAX_FIX_ROUNDS (2). PR_CYCLE_GH overrides the gh binary (tests only).
+# PR_CYCLE_MAX_FIX_ROUNDS (2), PR_CYCLE_SETTLE_GRACE (15), PR_CYCLE_EXPECTED_MINUTES
+# (FACTORY.md ci.expected_minutes, else 30). PR_CYCLE_GH overrides the gh binary (tests only).
 
 set -uo pipefail
 
@@ -100,6 +112,9 @@ spec_prefix=$(factory_value spec_branch | sed 's/<.*//')
 max_rounds=${PR_CYCLE_MAX_FIX_ROUNDS:-$(factory_value max_fix_rounds)}
 max_rounds=${max_rounds:-2}
 case $max_rounds in ''|*[!0-9]*) die 2 "PR_CYCLE_MAX_FIX_ROUNDS (or FACTORY.md ci.max_fix_rounds) must be a whole number." ;; esac
+expected_minutes=${PR_CYCLE_EXPECTED_MINUTES:-$(factory_value expected_minutes)}
+expected_minutes=${expected_minutes:-30}
+case $expected_minutes in ''|*[!0-9]*) die 2 "PR_CYCLE_EXPECTED_MINUTES (or FACTORY.md ci.expected_minutes) must be a whole number." ;; esac
 
 api() { "$gh_bin" api "$@"; }
 
@@ -175,6 +190,12 @@ workflow_filter='
   | if ([$w[] | select(.conclusion != "skipped")] | length) == 0 then "none"
     elif ([$w[] | select(.status != "completed")] | length) > 0 then "running"
     else "settled" end'
+
+# The earliest start among runs still going, as epoch seconds; empty when none.
+# shellcheck disable=SC2016
+running_since_filter='
+  [.workflow_runs[] | select(.status != "completed" and .conclusion != "skipped")
+   | (.run_started_at // .created_at) | select(. != null) | fromdateiso8601] | min // empty'
 
 # checks_for <sha> — one JSON array of {name,bucket,link} for the commit.
 checks_for() {
@@ -301,8 +322,16 @@ cmd_unready() {
 # ci_total, and returns 0 when CI has settled on the head, 10 while a run is still
 # going, 11 when no run has actually run yet (only draft-time skips, or nothing).
 ci_read() {
-  local n=$1 pr wf pending
+  local n=$1 pr wf wf_json pending
   pr=$(pr_json "$n")
+  # Already merged or closed: whatever was being waited on is over. Say so first, so
+  # a session that wakes late never sits on a finished PR.
+  if [ "$(printf '%s' "$pr" | jq -r .state)" = closed ]; then
+    if [ "$(printf '%s' "$pr" | jq -r '.merged_at // empty')" != "" ]; then
+      die 8 "PR #$n is already MERGED ($(printf '%s' "$pr" | jq -r .merged_at)). Nothing to wait on: carry on with the next step."
+    fi
+    die 8 "PR #$n is CLOSED without merging. Nothing to wait on: find out why before anything else."
+  fi
   [ "$(printf '%s' "$pr" | jq -r .draft)" = true ] \
     && die 5 "PR #$n is a draft, and CI skips drafts. Mark it ready first: pr-cycle.sh ship $n"
   ci_sha=$(printf '%s' "$pr" | jq -r .head.sha)
@@ -311,8 +340,10 @@ ci_read() {
   # seconds to register. Reading check runs alone in that window reports the
   # draft's skips as green. So CI has settled only when at least one run actually
   # ran and every run on the commit has completed.
-  wf=$(api "repos/$repo_slug/actions/runs?head_sha=$ci_sha&per_page=100" \
-         --jq "$workflow_filter" 2>/dev/null) || die 3 "cannot read workflow runs for ${ci_sha:0:8}."
+  wf_json=$(api "repos/$repo_slug/actions/runs?head_sha=$ci_sha&per_page=100" 2>/dev/null) \
+    || die 3 "cannot read workflow runs for ${ci_sha:0:8}."
+  wf=$(printf '%s' "$wf_json" | jq -r "$workflow_filter" 2>/dev/null) || die 3 "cannot read workflow runs for ${ci_sha:0:8}."
+  ci_running_since=$(printf '%s' "$wf_json" | jq -r "$running_since_filter" 2>/dev/null)
   ci_checks=$(checks_for "$ci_sha") || die 3 "cannot read checks for ${ci_sha:0:8}. Do not treat this as a pass."
   ci_total=$(printf '%s' "$ci_checks" | jq length)
   pending=$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "pending")] | length')
@@ -359,17 +390,44 @@ ci_verdict() {
   return 0
 }
 
-# status <n> — the event-driven read. Called once each time a CI or review event
-# wakes the session; never loops, never sleeps. Exit 7 means "not settled yet:
-# end the turn and let the next event wake you".
+# recheck_minutes — when the backstop reminder should fire: the rest of the
+# expected CI time for a run that is going, at least 5 minutes; 10 once overdue.
+recheck_minutes() {
+  local now elapsed left
+  [ -n "${ci_running_since-}" ] || { echo 5; return; }
+  now=$(date +%s); elapsed=$(( (now - ci_running_since) / 60 ))
+  left=$(( expected_minutes - elapsed ))
+  if [ "$left" -le 0 ]; then echo 10; elif [ "$left" -lt 5 ]; then echo 5; else echo "$left"; fi
+}
+
+not_settled() { # <n> <why>
+  local m; m=$(recheck_minutes)
+  say "$2"
+  say "recheck-in: $m"
+  say "End the turn. Before you do, set ONE backstop reminder (send_later, $m min) that runs pr-cycle.sh status $1 again,"
+  say "and show the wait in your status line. Events usually come first; the backstop catches a lost one."
+  exit 7
+}
+
+# status <n> — the event-driven read. Called once each time anything wakes the
+# session (an event, a backstop reminder, the owner); never loops. Exit 7 means "not
+# settled yet": set the backstop it names and end the turn. Exit 8: already merged
+# or closed.
 cmd_status() {
-  local n=$1 rc=0
+  local n=$1 rc=0 grace=${PR_CYCLE_SETTLE_GRACE:-15} pending
+  case $grace in ''|*[!0-9]*) die 2 "PR_CYCLE_SETTLE_GRACE must be a whole number." ;; esac
   ci_read "$n" || rc=$?
+  if [ "$rc" -eq 10 ]; then
+    pending=$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "pending")] | length')
+    if [ "$pending" -eq 0 ]; then
+      # Every check is done; only the workflow run's own status lags. Look once more.
+      sleep "$grace"; rc=0; ci_read "$n" || rc=$?
+    fi
+  fi
   case $rc in
     0) ci_verdict "$n" ;;
-    10) say "CI is still running on PR #$n (${ci_sha:0:8}): $(printf '%s' "$ci_checks" | jq -r '[.[] | select(.bucket=="pending") | .name] | join(", ")')"
-        say "nothing to do yet; the next CI event will wake you."; exit 7 ;;
-    11) say "no CI run has started on PR #$n (${ci_sha:0:8}) yet; the next CI event will wake you."; exit 7 ;;
+    10) not_settled "$n" "CI is still running on PR #$n (${ci_sha:0:8}): $(printf '%s' "$ci_checks" | jq -r '[.[] | select(.bucket=="pending") | .name] | join(", ") | if . == "" then "a workflow run is finishing" else . end')" ;;
+    11) not_settled "$n" "no CI run has started on PR #$n (${ci_sha:0:8}) yet." ;;
   esac
 }
 
@@ -412,8 +470,9 @@ cmd_ship() {
   label_add "$n" "$label_attended"
   if [ "$mode" = wait ]; then cmd_wait "$n"; return; fi
   say "PR #$n is ready and marked $label_attended, so the PR tender leaves it to you."
-  say "Next: subscribe to the PR's activity (subscribe_pr_activity $repo_slug#$n) and END THE TURN."
-  say "On each CI or review event, run: pr-cycle.sh status $n   (exit code is the verdict; 7 = not settled yet)."
+  say "Next: subscribe to the PR's activity (subscribe_pr_activity $repo_slug#$n), set ONE backstop reminder"
+  say "(send_later, $expected_minutes min) to run pr-cycle.sh status $n, set your status line to 'waiting on CI', and END THE TURN."
+  say "On each wake (event, reminder or the owner), run: pr-cycle.sh status $n first (exit code is the verdict; 7 = not settled yet, 8 = already merged or closed)."
   say "No session to keep it? Run pr-cycle.sh handoff $n and the tender takes the next red CI or finding."
   say "No event channel (local CLI)? Run pr-cycle.sh ship $n --wait, backgrounded, instead."
 }

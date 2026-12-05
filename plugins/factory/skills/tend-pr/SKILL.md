@@ -89,6 +89,11 @@ already ready for review, so the push starts CI and the review on its own: do no
 call `ready`, `ship` or `unready`. Do not run `pr-cycle.sh wait` or watch CI: the
 next red result labels the PR again and starts a fresh tender.
 
+In a project thread, set the checklist's first line to `<PR> · done` (or
+`waiting on <owner>: ...` at the cap) before you end, as
+`${CLAUDE_PLUGIN_ROOT}/reference/thread-status.md` § 1 says: a tender never leaves a
+`working` status behind.
+
 ## 5. Record the round and let go
 
 ```bash

@@ -60,13 +60,13 @@ if [ -n "$pr" ]; then
 fi
 
 guidance=$(cat <<'EOF'
-CI will run on the head commit you just pushed. Do NOT schedule a wake-up, CronCreate, sleep, or a poll loop to check it.
+CI will run on the head commit you just pushed. Do NOT sleep or run a poll loop to check it. DO set exactly one backstop reminder (send_later) for the minutes pr-cycle.sh prints as recheck-in, because a green result can arrive with no event.
 
 The factory is event-driven:
 1. A PR is shipped once, after its last push: ${CLAUDE_PLUGIN_ROOT}/scripts/pr-cycle.sh ship <number>. It marks the PR ready (gated) and labels it factory:attended, then returns.
-2. In a cloud session or project thread, subscribe to the PR's activity (subscribe_pr_activity) and END THE TURN. Each CI result and review arrives as an event. On each one run, once:
+2. In a cloud session or project thread, subscribe to the PR's activity (subscribe_pr_activity), set ONE backstop reminder (send_later) for the minutes ship printed, put "waiting on CI: <owner>/<repo>#<n>, backstop <HH:MM> UTC" in your checklist's first line, and END THE TURN. On EVERY wake (event, backstop, the user, a stall-watcher nudge) run, once, first:
      ${CLAUDE_PLUGIN_ROOT}/scripts/pr-cycle.sh status <number>
-   Its EXIT CODE IS THE VERDICT: 0 green (it then prints the review verdict), 1 red with a fix round left, 6 red past the cap (ask the user), 7 not settled yet (end the turn again), 3 unknown, 5 refused. None but 0 is green.
+   Its EXIT CODE IS THE VERDICT: 0 green (it then prints the review verdict), 1 red with a fix round left, 6 red past the cap (ask the user), 7 not settled yet (set the backstop it prints, end the turn again), 8 already merged or closed, 3 unknown, 5 refused. None but 0 is green.
 3. In a local CLI session, which has no event channel, run pr-cycle.sh ship <number> --wait once, backgrounded (run_in_background=true); the harness wakes you when it exits.
 4. Leaving a PR you shipped? Run pr-cycle.sh handoff <number>: the next red CI or review finding labels it and the GitHub-triggered tender (factory:tend-pr) takes one fix round.
 5. On a genuine failure, inspect with: gh run view <run-id> --log-failed (or the REST jobs/<id>/logs route in the cloud). Root-cause it, fix, unready, push, gate, ship again.
