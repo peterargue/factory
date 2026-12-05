@@ -109,10 +109,19 @@ reversibility, recommendation, what it affects, as `factory:prep-queue` poses th
 write a `parked` run-log line, put it in the digest, and chain the next run so the next
 queued issue starts.
 
-**The gate.** `projects.gate_host: mac` runs `pr-cycle.sh gate` on the owner's Mac through
-a Remote Control session in the repo folder. If the Mac cannot be reached within two
-minutes, let CI be the gate for this PR and say so in the run log. `ci` always lets CI
-be the gate.
+**The gate.** `projects.gate_host: cloud` runs `pr-cycle.sh gate` in this session, in a
+worktree at the PR's head; the cloud environment's setup script
+(`${CLAUDE_PLUGIN_ROOT}/templates/cloud-gate-setup.sh`) provides Docker and CI's
+toolchain. If the gate cannot start (no Docker, wrong toolchain), say so in the run log
+and the digest once, and fall back to `mac` for this PR. `mac` runs it on the owner's Mac
+through a Remote Control session in the repo folder; if the Mac cannot be reached within
+two minutes, let CI be the gate for this PR and say so in the run log. `ci` always lets
+CI be the gate.
+
+**Cleanup.** Remove a worktree this run made, once its gate or merge is done, with
+`${CLAUDE_PLUGIN_ROOT}/scripts/worktree-teardown.sh <path>`, run alone. It runs
+`commands.teardown` and removes only clean, pushed worktrees under `worktrees.path`, so
+the owner pre-approves it once; never run the teardown steps by hand.
 
 **The validation packet** (one PR comment, linked from the digest): what changed in a
 sentence; the tier and its reason; the acceptance report; screenshots, API transcripts

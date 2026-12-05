@@ -97,7 +97,7 @@ projects:                        # factory:shape-project, factory:prep-queue and
   chain_minutes: 5               # after a run that made progress, the next run starts this many minutes later
   low_queue: 2                   # the digest asks for a prep session when fewer issues than this are factory:queued
   merge_low_risk: false          # true: the driver merges low-risk PRs once gate, review and verification pass
-  gate_host: ci                  # where an unattended run's gate runs: mac (Remote Control on the owner's Mac) | ci
+  gate_host: cloud               # where an unattended run's gate runs: cloud (the thread itself; templates/cloud-gate-setup.sh) | mac (Remote Control on the owner's Mac) | ci
   people_messages: review        # review: the owner approves each drafted message first | send | none
   risk_paths: []                 # globs that make any PR touching them high risk (UI, API/MCP, money, auth)
 

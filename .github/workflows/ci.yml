@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Shell syntax
-        run: for f in plugins/factory/hooks/*.sh plugins/factory/scripts/*.sh tests/*.sh plugins/factory/evals/*/_fixture/*.sh plugins/factory/evals/*/*/fixture.sh; do bash -n "$f"; done
+        run: for f in plugins/factory/hooks/*.sh plugins/factory/scripts/*.sh tests/*.sh plugins/factory/evals/*/_fixture/*.sh plugins/factory/evals/*/*/fixture.sh plugins/factory/templates/*.sh; do bash -n "$f"; done
       - name: Manifests parse
         run: jq -e . .claude-plugin/marketplace.json plugins/factory/.claude-plugin/plugin.json plugins/factory/hooks/hooks.json >/dev/null
       - name: Scripts resolve the caller's repository
@@ -35,6 +35,8 @@ jobs:
         run: tests/check-deny-unverified-ready.sh
       - name: pr-review-comments reads threads in cloud sessions
         run: tests/check-pr-review-comments.sh
+      - name: worktree-teardown removes only clean factory worktrees
+        run: tests/check-worktree-teardown.sh
       - name: doctor passes an init-shaped repo and names each breakage
         run: tests/check-doctor.sh
       - name: The rendered standalone reviewer is valid and current

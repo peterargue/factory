@@ -4,7 +4,7 @@ Side effects fall into three tiers. Ask {{owner}} only for the second, and once 
 
 | Tier | Covers | Granted by |
 |---|---|---|
-| **Standing** | Reads, dry runs, merging a PR you opened once its required checks are green and its review is read{{merge_deploys}} | Always on |
+| **Standing** | Reads, dry runs, merging a PR you opened once its required checks are green and its review is read{{merge_deploys}}, and removing a factory worktree with the plugin's `worktree-teardown.sh` | Always on |
 | **Plan grant** | Production writes and any step outside the merge: {{list them}} | One approval from {{owner}} of the listed commands, per plan. See `factory:run-rollout` |
 | **Never** | Printing, logging or committing a secret, deleting production data outside a plan, `--admin` merges, force pushes | Not grantable in conversation |
 
