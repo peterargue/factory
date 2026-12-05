@@ -273,6 +273,21 @@ hook_check() {
   fi
 }
 
+# queue_currency <rev> <label> <base> — with a merge queue, refuse only a conflict
+# with origin/<base> or a review workflow that differs from origin/<default>'s; the
+# test is queue-currency.sh, shared with deny-stale-pr.sh. The caller fetched the base.
+queue_currency() {
+  local out rc=0 wf
+  [ "$3" = "$default_branch" ] || git -C "$root" fetch -q origin "$default_branch" || die 3 "cannot fetch origin/$default_branch."
+  wf=$(factory_value review_workflow)
+  out=$("$here/queue-currency.sh" "$root" "$1" "$2" "$3" "$default_branch" "${wf:-.github/workflows/claude-review.yml}") || rc=$?
+  case $rc in
+    0) ;;
+    1) die 5 "$out" ;;
+    *) die 3 "$out" ;;
+  esac
+}
+
 # --- subcommands -----------------------------------------------------------
 
 cmd_gate() {
@@ -307,8 +322,12 @@ cmd_open() {
   tree_clean || die 5 "uncommitted changes; commit or stash them first."
 
   git -C "$root" fetch -q origin "$base" || die 3 "cannot fetch origin/$base."
-  git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
-    || die 5 "$branch is behind origin/$base. Merge it (git merge origin/$base), re-run the gate, then open."
+  if queue_on; then
+    queue_currency HEAD "$branch" "$base"
+  else
+    git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
+      || die 5 "$branch is behind origin/$base. Merge it (git merge origin/$base), re-run the gate, then open."
+  fi
 
   hook_check deny-ai-attribution.sh "$(jq -n --arg c "gh pr create --title x --body-file $body_file" '{tool_input:{command:$c}}')"
   printf '%s\n' "$title" | grep -qiE 'generated with claude|co-?authored-by|in collaboration with claude' \
@@ -340,8 +359,12 @@ cmd_ready() {
   tree_clean || die 5 "uncommitted changes: the gate stamp would not describe what is pushed."
   [ "$pr_head" = "$head" ] || die 5 "PR #$n's head is ${pr_head:0:8} but local HEAD is ${head:0:8}. Push (or pull) so they match."
   git -C "$root" fetch -q origin "$base" || die 3 "cannot fetch origin/$base."
-  git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
-    || die 5 "behind origin/$base. Mark draft, merge the base, re-run the gate, push, then ready."
+  if queue_on; then
+    queue_currency HEAD "PR #$n's head" "$base"
+  else
+    git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
+      || die 5 "behind origin/$base. Mark draft, merge the base, re-run the gate, push, then ready."
+  fi
   stamp_check || die 5 "no green gate for ${head:0:8}'s tree. Run: $here/pr-cycle.sh gate"
   if [ "$(printf '%s' "$pr" | jq -r .draft)" != true ]; then
     say "PR #$n is already ready."; return 0

@@ -87,9 +87,9 @@ run() { "$script" "$@" >"$work/out" 2>&1; echo $?; }
 expect() { # label want got
   if [ "$2" != "$3" ]; then echo "FAIL [$1] exit $3, want $2"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); else echo "ok   [$1]"; fi
 }
-pr_fixture() { # draft head_ref [labels-json]
-  jq -n --arg s "$sha" --argjson d "$1" --arg h "$2" --argjson l "${3:-[]}" \
-    '{number:7,state:"open",draft:$d,head:{sha:$s,ref:$h},base:{ref:"main"},labels:[$l[] | {name:.}]}' >"$fix/repos_acme_widget_pulls_7.json"
+pr_fixture() { # draft head_ref [labels-json] [base]
+  jq -n --arg s "$sha" --argjson d "$1" --arg h "$2" --argjson l "${3:-[]}" --arg b "${4:-main}" \
+    '{number:7,state:"open",draft:$d,head:{sha:$s,ref:$h},base:{ref:$b},labels:[$l[] | {name:.}]}' >"$fix/repos_acme_widget_pulls_7.json"
 }
 runs() { printf '{"check_runs":%s}' "$1" >"$fix/repos_acme_widget_commits_${sha}_check-runs_per_page_100.json"; }
 wfruns() { printf '{"workflow_runs":%s}' "$1" >"$fix/repos_acme_widget_actions_runs_head_sha_${sha}_per_page_100.json"; }
@@ -392,6 +392,42 @@ expect "open a draft once merged with its base" 0 "$(run open --title t --body-f
   && echo "ok   [open prints the new PR number]" || { echo "FAIL [open prints the new PR number]"; fails=$((fails + 1)); }
 echo '[{"number":9}]' >"$fix/repos_acme_widget_pulls_head_acme_work_state_open.json"
 expect "open reuses an existing PR" 0 "$(run open --title t --body-file "$work/body.md")"
+
+# --- open and ready with a merge queue: behind is fine; a conflict or a stale
+# review workflow is not (the full matrix is in check-deny-stale-pr.sh) ----------
+on_main() { # <file> <content>: commit it on main, push, come back to work
+  git switch -q main && printf '%s\n' "$2" >"$1" && git add "$1" && git commit -qm "main: $1" \
+    && git push -q origin main && git switch -q work
+}
+gated() { # [base] — push HEAD, point PR #7 at it as a draft, stamp a green gate
+  git push -q origin work; sha=$(git rev-parse HEAD); pr_fixture true work '[]' "${1:-main}"
+  [ "$(run gate)" = 0 ] || { echo "FAIL [gate before ready]"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); }
+}
+on_main n.txt n
+gated
+expect "ready refuses a branch behind its base, without a queue" 5 "$(run ready 7)"
+queue_key; git commit -qm "queue on" FACTORY.md
+gated
+expect "ready allows behind-but-clean, with a queue" 0 "$(run ready 7)"
+expect "open allows behind-but-clean, with a queue" 0 "$(run open --title t --body-file "$work/body.md")"
+echo work-x >x && git commit -qm "work x" x
+on_main x main-x
+gated
+expect "ready refuses a conflict with the base, with a queue" 5 "$(run ready 7)"
+ok_if "...naming the conflict" grep -q "conflicts with origin/main" "$work/out"
+expect "open refuses a conflict with the base, with a queue" 5 "$(run open --title t --body-file "$work/body.md")"
+git merge -q -X theirs --no-edit origin/main >/dev/null
+mkdir -p .github/workflows; on_main .github/workflows/claude-review.yml 'review: v2'
+gated
+expect "ready refuses a stale review workflow, with a queue" 5 "$(run ready 7)"
+ok_if "...saying to merge main" grep -q "git merge origin/main" "$work/out"
+git push -q origin work:feature/x
+gated feature/x
+expect "ready onto a feature branch with a stale review workflow" 5 "$(run ready 7)"
+ok_if "...goes through the feature branch" grep -q "into feature/x" "$work/out"
+git merge -q --no-edit origin/main
+gated
+expect "ready once the review workflow is current" 0 "$(run ready 7)"
 
 if [ "$fails" -gt 0 ]; then echo "check-pr-cycle: $fails failure(s)" >&2; exit 1; fi
 echo "check-pr-cycle: all checks passed"

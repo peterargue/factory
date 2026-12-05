@@ -31,6 +31,8 @@ jobs:
         run: tests/check-pr-cycle.sh
       - name: pr-state reads where a PR really stands
         run: tests/check-pr-state.sh
+      - name: The stale-PR hook refuses what is stale, with and without a merge queue
+        run: tests/check-deny-stale-pr.sh
       - name: The signal workflow labels the right PRs
         run: tests/check-factory-signal.sh
       - name: The ready gate refuses an unverified ready
