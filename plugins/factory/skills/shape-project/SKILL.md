@@ -111,6 +111,10 @@ Only after the owner says the map is agreed:
    cap, ask which one waits.
 5. Save the decisions that later sessions would otherwise ask again to the place
    `FACTORY.md` `memory.project_memory` names.
+6. Shaping agrees the map; it does not make issues buildable. The driver builds only
+   `factory:queued` issues, which `factory:prep-queue` produces. If the owner still has
+   time, go straight into a prep session on the first part's issues; otherwise say the
+   driver will pre-read them and the owner can start prep whenever they like.
 
 ## Red flags
 

@@ -48,7 +48,14 @@ with who or what found it and why. `none` when empty.
 
 ## Run log
 * <UTC time> <run id>: started | <action taken> | <outcome> | ended
+* <UTC time> <run id>: parked <issue> on <owner or person> | <the question, one line>
+* <UTC time> <run id>: unparked <issue> | <the answer, one line>
+* <UTC time> <run id>: default <issue> | <question> -> <choice> (<PR>)
+* <UTC time> <run id>: veto <issue> | <default vetoed> -> <follow-up PR>
 ```
+
+The `parked`, `unparked`, `default` and `veto` lines are what the scorecard reads to count
+the time work waited on the owner; write each one as it happens, one per line.
 
 ## Columns
 
@@ -64,13 +71,72 @@ with who or what found it and why. `none` when empty.
 
 Each open issue in a driven project carries exactly one kind label, in the team's
 `factory` label group: `factory:ready`, `factory:needs-spec`, `factory:needs-decision`,
-`factory:human-task`, `factory:waiting`, `factory:rollout`. Work found mid-project and
-not yet agreed carries `factory:proposed` instead. A parent issue whose work is high
+`factory:human-task`, `factory:waiting`, `factory:rollout`, `factory:prepped`,
+`factory:queued`. Work found mid-project and not yet agreed carries `factory:proposed`
+instead.
+
+- `factory:ready`: agreed at shaping, buildable in principle, not yet prepped.
+- `factory:prepped`: the driver pre-read it and drafted its brief and questions; waits
+  for a prep session (`factory:prep-queue`).
+- `factory:queued`: passed the ready bar (below). **The driver builds only queued
+  issues.**
+- `factory:needs-decision`: parked mid-build on a question only the owner can answer;
+  its question is in the digest and on the issue. A parent issue whose work is high
 risk also carries `factory:validate` and a `## Human validation` section beside
 `## Acceptance criteria` that says what the owner will check.
 
 The Linear **project** carries the project label `factory:driven` while the driver works
 it. Removing the label stops the driver; the map stays.
+
+## Ready brief
+
+The ready bar: an issue is `factory:queued` only when every line of its brief is settled.
+`factory:prep-queue` writes the brief as a section of the issue description; a pre-read
+writes it as `## Ready brief (draft)` with the open questions in place, and a prep
+session finalises it as `## Ready brief`.
+
+```markdown
+## Ready brief
+Settled with <owner> on <date> (or: nothing to ask; queued by pre-read on <date>).
+
+- **Criteria**: each acceptance criterion holds against the code as of <commit>;
+  rewritten ones are marked (rewritten <date>) and the old wording is in a comment.
+- **Behaviour**: numbered answers to every question the criteria left open, each one line,
+  with the option chosen.
+- **Tier**: low | high, and why. High: the owner's sign-off, quoted, covering <scope>.
+- **Rollout**: none | the steps, and the approved class covering each, or "asked live".
+- **Validation**: skip | human, and what the owner will check.
+- **Needs first**: issues that must land before this one, or none.
+- **People**: who outside the factory is needed and for what, or none.
+```
+
+A question in a draft brief is posed in full (situation, what the code does today,
+options with effects and reversibility, recommendation, what it affects), so the owner
+can answer from the brief alone.
+
+## Defaults taken
+
+A question that comes up mid-build and that the brief does not answer is settled by the
+driver, without asking, when every option can be undone by a follow-up PR: how code
+handles a case the criteria do not mention, naming and structure, error and log wording,
+which of two equivalent implementations, test data, splitting into more PRs, filing a
+follow-up issue. The driver takes its recommendation and records it in the PR body:
+
+```markdown
+## Defaults taken
+1. <question>: chose <option> over <other options>, because <why>. Veto: reply "veto 1".
+```
+
+and as a comment on the issue, and lists it in the digest. A question is **never**
+settled by default, and parks the issue instead, when an answer would: change an
+acceptance criterion or a recorded decision; make a contract the owner signed off (API,
+MCP, UI) behave differently from what was approved; add a migration that drops or
+rewrites data; write production data, money, pricing or the ledger; send anything to
+someone outside the factory; or need a production step outside the approved rollout
+classes. When unsure, park.
+
+A veto from the owner (in the thread, on the issue or on the PR) is applied before any
+other new work: change the PR if it has not merged, or open a follow-up PR if it has.
 
 ## Risk tiers
 

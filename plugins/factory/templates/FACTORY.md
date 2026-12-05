@@ -89,11 +89,13 @@ acceptance:                      # what the verify-acceptance verifier needs to 
   production: never              # the verifier never touches production
   stop: none                     # what tears down serve or serve_bearer
 
-projects:                        # factory:shape-project and factory:drive-project; format in the plugin's reference/project-map.md
+projects:                        # factory:shape-project, factory:prep-queue and factory:drive-project; format in the plugin's reference/project-map.md
   max_active: 3                  # Linear projects labelled factory:driven at once
   max_open_prs: 3                # per driven project
   max_features_building: 1       # per driven project, via implement-feature
   no_progress_breaker: 3         # runs in a row with no progress before the owner is told
+  chain_minutes: 5               # after a run that made progress, the next run starts this many minutes later
+  low_queue: 2                   # the digest asks for a prep session when fewer issues than this are factory:queued
   merge_low_risk: false          # true: the driver merges low-risk PRs once gate, review and verification pass
   gate_host: ci                  # where an unattended run's gate runs: mac (Remote Control on the owner's Mac) | ci
   people_messages: review        # review: the owner approves each drafted message first | send | none

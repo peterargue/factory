@@ -2,11 +2,12 @@
 name: drive-project
 description: >-
   Move one agreed Linear project one step toward done. Run by a scheduled task per
-  driven project (daily, and on a pull request merging), or by the user — "drive
-  project X", "next step on X". Each run reads the project map in Linear, reconciles it
-  with Linear and GitHub, takes ONE action with the factory skill that owns it (build,
-  verify, merge a low-risk PR, ask for validation, roll out, close out), writes the map
-  back and stops. Needs a map agreed through factory:shape-project; never shapes,
+  driven project (daily, and on a pull request merging), by its own chained follow-up
+  runs, or by the user — "drive project X", "next step on X". Each run reads the project
+  map in Linear, reconciles it with Linear and GitHub, takes ONE action with the factory
+  skill that owns it (build a queued issue, verify, merge a low-risk PR, ask for
+  validation, roll out, pre-read the next issue, close out), writes the map back and
+  stops. Needs a map agreed through factory:shape-project; never shapes,
   widens scope or changes the done definition itself.
 ---
 
@@ -23,10 +24,20 @@ ends mid-change; the next run, triggered by an event or the schedule, carries on
 map format, labels and risk tiers are in `${CLAUDE_PLUGIN_ROOT}/reference/project-map.md`:
 read it first.
 
-The owner is needed only where the map says: high-risk validation, production steps
-outside the approved rollout classes, people messages under review, and re-shaping.
-Everything else you do and report. **An ask the owner has not answered parks that part,
-not the project**: move to other ready work, and never treat silence as a yes.
+The owner is needed only where the map says: prep sessions they start themselves,
+high-risk validation, production steps outside the approved rollout classes, people
+messages under review, re-shaping, and questions that cannot be undone. Everything else
+you do and report. **An ask the owner has not answered parks that issue, not the
+project**: move to the next queued issue, and never treat silence as a yes.
+
+**This project only.** A driver works one Linear project. When everything it can do
+there is done, parked or waiting, it idles: it does not reach into another project's
+queue. The owner's answer, a merge, or a prep session gives it work again.
+
+**Build only queued issues.** An issue is buildable when it carries `factory:queued`
+and its `## Ready brief` (format and ready bar in the map reference). Questions are
+found and answered before the build, in `factory:prep-queue`; the driver pre-reads
+issues in its idle time so the owner's prep sessions start from drafted questions.
 
 ## 0. Preconditions
 
@@ -64,7 +75,7 @@ work in flight never waits behind new work.
 
 | # | When | Action | With |
 |---|---|---|---|
-| 1 | The owner answered something | Apply it: unpark the part, record it under `## Decisions` | — |
+| 1 | The owner vetoed a default, or answered something | A veto first: change the PR, or open a follow-up PR if merged (`veto` run-log line). An answer: write it into the issue's brief, unpark it (`unparked` line, label back to `factory:queued`), record anything binding under `## Decisions` | — |
 | 2 | A PR is red or has findings and no tender holds it | Leave it: the signal workflow and `tend-pr` own it. If it carries `factory:needs-human`, put it in the digest | `tend-pr` |
 | 3 | A PR is green and reviewed but has no acceptance report | Verify it on its head | `verify-acceptance` |
 | 4 | A **low**-risk PR is green, reviewed with every finding answered, and verified | Re-score its tier on the diff. Still low and `projects.merge_low_risk` is true: merge | `pr-cycle.sh merge` |
@@ -72,20 +83,31 @@ work in flight never waits behind new work.
 | 6 | A high-risk PR has the owner's approval | Merge it | `pr-cycle.sh merge` |
 | 7 | Merged work has production steps | Inside an approved rollout class: run it. Outside: ask once, with the plan | `run-rollout` |
 | 8 | A merged issue is done (criteria met, rollout done) | Move it to Done, tick the map | — |
-| 9 | Open PRs are below `projects.max_open_prs` and the next part in order has ready work | Build the next unit (below) | `execute-issue` / `implement-feature` |
+| 9 | Open PRs are below `projects.max_open_prs` and a `factory:queued` issue is next in map order | Build the next unit (below) | `execute-issue` / `implement-feature` |
 | 10 | The next part is `spec` and was agreed at shaping | Write the spec from what was agreed | `spec-feature` |
 | 11 | A part just finished, two or more `## Proposed` entries wait, or the next part needs a decision | Ask for a re-shaping session, in the digest | `shape-project` (with the owner) |
 | 12 | Every part is done or dropped | Close out (below) | — |
-| 13 | Nothing applies | Record why under the run log line; that run made no progress | — |
+| 13 | No queued issue can start (none queued, or the PR cap is reached) and an issue in map order is `factory:ready` with no draft brief, or its draft is stale | Pre-read it | `prep-queue` (pre-read mode) |
+| 14 | Nothing applies | Idle: record why under the run log line, schedule nothing, and end. That run made no progress | — |
 
 **Building the next unit.** In a feature part, the unit is a feature: run
 `implement-feature` on its parent, at most `projects.max_features_building` at once. In a
 bucket part, the unit is one PR's worth of findings from one issue (under
 `branches.pr_size_target`), highest priority first: run `execute-issue` standalone on
-that issue, naming the findings this PR closes. Plan its risk tier before you start and
-write the marker in the PR body. Ship the PR with `pr-cycle.sh ship`, then hand it
+that issue, naming the findings this PR closes. The issue's `## Ready brief` sets its risk tier: write the marker in the PR body. Ship the PR with `pr-cycle.sh ship`, then hand it
 over with `pr-cycle.sh handoff` before the run ends, so the signal workflow and
 `tend-pr` own it between runs.
+
+**Questions mid-build.** Brief the builder with the issue's `## Ready brief` and the
+defaults rule in the map reference (`## Defaults taken`). A question the brief does not
+answer and that a follow-up PR could undo: the builder takes its recommendation, lists
+it under `## Defaults taken` in the PR body, comments it on the issue, and carries on;
+write a `default` run-log line and put it in the digest. Any other question parks the
+issue: label it `factory:needs-decision`, keep its PR a draft, post the question on the
+issue posed in full (situation, what the code does today, options with effects and
+reversibility, recommendation, what it affects, as `factory:prep-queue` poses them),
+write a `parked` run-log line, put it in the digest, and chain the next run so the next
+queued issue starts.
 
 **The gate.** `projects.gate_host: mac` runs `pr-cycle.sh gate` on the owner's Mac through
 a Remote Control session in the repo folder. If the Mac cannot be reached within two
@@ -114,15 +136,24 @@ tell the owner (they can reopen it). Any fails: that is a re-shape ask, not a cl
    on the owner over two days, `offTrack` when the breaker trips), the action, what is
    next, what waits on whom.
 3. **The digest.** If anything needs the owner (validation packets, rollout asks, people
-   drafts, `needs-human` PRs, re-shape asks, the breaker), send one message listing all
-   of it, each with a link and a recommendation, at most once a day. Nothing new needs
-   them: send nothing.
+   drafts, `needs-human` PRs, re-shape asks, the breaker, parked questions, defaults
+   taken since the last digest), send one message listing all of it, each with a link and
+   a recommendation, at most once a day. Defaults go in their own short list headed
+   "Taken by default; reply 'veto <n>' to undo". When fewer than
+   `projects.low_queue` issues are queued, say so, with how many are prepped and waiting
+   for a prep session. Nothing new needs them: send nothing.
 4. **The breaker.** If the last `projects.no_progress_breaker` runs (this one included)
    made no progress, say why in the digest and set the project `offTrack`. Keep running
    on schedule; the next progress resets it.
 
-Then end the run. Do not wait for CI, a review or the owner: the next event or the
-schedule starts the next run.
+**Chain the next run.** If this run made progress and the next one has something to do
+(a queued issue under the PR cap, an issue to pre-read, a PR to verify or merge),
+schedule a follow-up run of this skill on this project in `projects.chain_minutes`
+minutes (`send_later`, or the scheduler the session has). If nothing is left but waiting
+on the owner, CI or a person, schedule nothing: the event or the owner's answer starts
+the next run.
+
+Then end the run. Do not wait for CI, a review or the owner.
 
 ## Red flags
 
@@ -131,7 +162,10 @@ schedule starts the next run.
 | "While I'm here I'll also start the next unit" | One action per run. The next run is minutes away. |
 | "This new issue is clearly in scope, I'll just build it" | New work goes to Proposed. Scope is the owner's, at re-shaping. |
 | "The PR was planned low, so it merges" | Re-score on the diff. A risk path or a high-risk change in it makes it high. |
-| "The owner hasn't answered the validation request, it's been days" | It waits. Park that part, work the others, keep it in the digest. |
+| "The owner hasn't answered the validation request, it's been days" | It waits. Park that issue, work the next queued one, keep it in the digest. |
+| "This issue is labelled ready, I'll build it" | Only `factory:queued` issues are built. Pre-read it so the next prep session can queue it. |
+| "A small question came up, I'll ask the owner" | If a follow-up PR could undo every answer, take the default and list it. Ask only for what can't be undone. |
+| "This project is all parked; the other project has work" | A driver works its own project. It idles. |
 | "Every gate is green, but auto mode refused the merge" | Record the refusal in the digest. Never route around a refusal. |
 | "I'll fix this red PR myself" | `tend-pr` owns red PRs between runs. Two fixers on one branch collide. |
 | "The map says done, so the issue is done" | Linear, git and the acceptance report say done; fix the map to match. |
