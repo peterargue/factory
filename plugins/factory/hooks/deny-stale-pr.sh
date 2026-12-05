@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # PreToolUse hook — denies `gh pr create` when the branch the pull request is
-# actually for is behind the branch it actually targets. It also runs on the
+# actually for is behind the branch it actually targets. In a repo that lands PRs
+# through a merge queue (FACTORY.md `ci.merge_queue`), behind is fine, because the
+# queue tests every PR on the latest base; there it denies only a head that
+# conflicts with its base, or whose review workflow differs from the default
+# branch's (the review refuses to run then). That test is scripts/queue-currency.sh,
+# shared with pr-cycle.sh's open and ready. It also runs on the
 # GitHub MCP connector's create_pull_request tool, which opens a PR without any
 # Bash command: matching Bash alone let a stale PR through that way. For that
 # tool the head and base come from the tool's own arguments, and since the
@@ -273,6 +278,27 @@ base_rev=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$base^{
 if [ -z "$base_rev" ]; then
   deny "Cannot check staleness: origin/$base is not a known ref in $dir, so it is unknown whether ${head_label:-this branch} is behind it. Fetch it first: git fetch origin $base - then open the PR. (Check the base spelling if the fetch does not create it.)"
 fi
+
+# --- with a merge queue: a conflict or a stale review workflow, not "behind" ----
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)
+fm="$top/FACTORY.md"
+[ -f "$fm" ] || fm="${CLAUDE_PROJECT_DIR:-.}/FACTORY.md"
+fm_value() { sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" "$fm" | head -1 | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//'; }
+case $(fm_value merge_queue) in
+  ''|none) ;;
+  *)
+    currency="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" 2>/dev/null && pwd)/queue-currency.sh"
+    [ -x "$currency" ] || deny "Cannot check this PR against its base: $currency is missing, so the plugin is incomplete. Reinstall the factory plugin."
+    wf=$(fm_value review_workflow)
+    out=$("$currency" "$dir" "$head_rev" "$head_desc" "$base" "$(fm_value default_branch | grep . || echo main)" "${wf:-.github/workflows/claude-review.yml}")
+    rc=$?
+    case $rc in
+      0) exit 0 ;;
+      1) deny "$out" ;;
+      *) deny "Cannot check this PR against its base: $out" ;;
+    esac
+    ;;
+esac
 
 behind=$(git -C "$dir" rev-list --count "$head_rev..$base_rev" 2>/dev/null)
 case $behind in

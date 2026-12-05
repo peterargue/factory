@@ -32,6 +32,7 @@ When a skill names one of the literals on the left, read the key on the right.
 | codev-memory, `log-guard-denial` | `FACTORY.md` § People and channels |
 | knowledge-base, project memory, codev, `~/.agents` (where a fact is saved or looked up) | `FACTORY.md` `memory.*`; the plugin repo's `MEMORY-MAP.md` says what each owns |
 | `factory-signal.yml`, the PR tender task | `ci.signal_workflow`, `ci.tender` |
+| "merge it", `pr-cycle.sh merge`, "merge the base before pushing", "behind its base" | `ci.merge_queue`: `none` merges directly and keeps branches current; set, `merge` queues the PR, its post-merge steps wait for `status` = `merged`, and the base is merged only to resolve a conflict, pick up needed code, or bring in a changed review workflow |
 | the authenticated browser, the change docs as singletons | `FACTORY.md` § Shared singletons |
 
 A slot set to `none` means the step does not apply in this repo: skip it rather than
@@ -42,7 +43,7 @@ gets the key.
 The CI scripts are the plugin's own, not the repo's:
 
 - `.claude/scripts/<name>.sh` is `${CLAUDE_PLUGIN_ROOT}/scripts/<name>.sh` for `pr-cycle`,
-  `gate-stamp`, `scope-judge`, `wait-ci`, `pr-review-comments`, `review-verdict` and
+  `gate-stamp`, `scope-judge`, `queue-currency`, `wait-ci`, `pr-review-comments`, `review-verdict` and
   `head-checks-verdict`; every other script under `.claude/scripts/` is the repo's own
 - `.claude/hooks/<name>.sh` is `${CLAUDE_PLUGIN_ROOT}/hooks/<name>.sh` for `deny-stale-pr`,
   `deny-ai-attribution`, `deny-unverified-ready` and `advise-ci-watch`

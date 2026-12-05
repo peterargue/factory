@@ -12,9 +12,20 @@
 #   pr-cycle.sh ship  <n> --wait                       ready, then wait (no event channel; backgrounded)
 #   pr-cycle.sh wait  <n>                              block until CI settles (polls; local CLI only)
 #   pr-cycle.sh handoff <n>                            stop attending; the GitHub-triggered tender takes over
-#   pr-cycle.sh unready <n>                            back to draft, to push fixes
+#   pr-cycle.sh unready <n>                            back to draft (and out of the merge queue), to push fixes
+#   pr-cycle.sh unqueue <n>                            out of the merge queue only; run it before any push to a queued PR
 #   pr-cycle.sh merge <n> [--dispositioned] [--delete-branch]
-#                                                      merge once required checks are green and reviewed
+#                                                      merge (or queue) once required checks are green and reviewed
+#
+# MERGE QUEUE. When FACTORY.md sets `ci.merge_queue: { label: <l>, pre_queue: <cmd> }`,
+# `merge` runs every check it always ran, then `<cmd> <n>` (with GH_REPO set; any
+# non-zero exit stops it), then adds label <l> instead of merging: Mergify tests the
+# PR in a batch on the latest base and lands it. `status` on a PR the queue holds
+# reports queued (exit 7), merged / merged-stale, or dequeued: <reason> (exit 1, a
+# fix round like red CI). Every post-merge step waits for `merged`. `open` and
+# `ready` stop refusing a branch merely behind its base and refuse only a conflict
+# with it, or a review workflow that differs from the default branch's. Without the
+# key (or with `none`), every subcommand behaves as it always has.
 #
 # WHY REST ONLY. Cloud sessions get HTTP 403 on GitHub GraphQL, and `gh pr view`,
 # `gh pr checks`, `gh pr create` and `gh pr ready` are all GraphQL. Every read and
@@ -50,15 +61,18 @@
 #
 # Exit codes (every subcommand):
 #   0  done / green
-#   1  CI failed; a fix round is still allowed
+#   1  CI failed, or the queue dequeued the PR (or landed it without its head:
+#      merged-stale); a fix round is still allowed
 #   2  usage or environment problem
 #   3  status could not be determined (API error) — never treat as green
 #   4  timed out with checks still pending
-#   5  refused: a precondition failed (no gate stamp, dirty tree, behind base,
-#      unreviewed, spec PR, hook deny) — the message says what to do
+#   5  refused: a precondition failed (no gate stamp, dirty tree, behind base or, with a
+#      merge queue, conflicting with it; unreviewed, spec PR, pre-queue check, hook
+#      deny) — the message says what to do
 #   6  CI failed and the fix-round cap is reached: ask the user
 #   7  status only: CI has not settled yet; set the backstop it names, end the turn
-#   8  status/wait: the PR is already merged or closed; nothing left to wait on
+#   8  status/wait: the PR is already merged or closed; nothing left to wait on.
+#      With a merge queue, `merged:` here is the signal the post-merge steps wait for
 #
 # BACKSTOP. An event is not guaranteed: a green CI result can arrive with no wake at
 # all (2026-12-05: platform#1545 went green at 17:42 and its thread heard nothing
@@ -117,6 +131,24 @@ expected_minutes=${expected_minutes:-30}
 case $expected_minutes in ''|*[!0-9]*) die 2 "PR_CYCLE_EXPECTED_MINUTES (or FACTORY.md ci.expected_minutes) must be a whole number." ;; esac
 
 api() { "$gh_bin" api "$@"; }
+
+# ci.merge_queue — `{ label: queue, pre_queue: <command> }` on one line, or absent /
+# `none` for direct merges. Commands in this file contain no `,` or `}`.
+mq_raw=$(factory_value merge_queue)
+mq_label='' mq_pre=''
+case $mq_raw in
+  ''|none) ;;
+  '{'*'}')
+    mq_field() { printf '%s' "$mq_raw" | sed -n "s/.*[{,][[:space:]]*$1:[[:space:]]*\([^,}]*\).*/\1/p" | sed 's/[[:space:]]*$//'; }
+    mq_label=$(mq_field label); mq_pre=$(mq_field pre_queue)
+    [ -n "$mq_label" ] || die 2 "FACTORY.md ci.merge_queue names no label. Write it as { label: queue, pre_queue: <command> }."
+    ;;
+  *) die 2 "FACTORY.md ci.merge_queue must be none or { label: <name>, pre_queue: <command> }, not '$mq_raw'." ;;
+esac
+queue_on() { [ -n "$mq_label" ]; }
+# Mergify's check run on a PR head: name and app as seen on platform (design D5).
+queue_check='Mergify Merge Queue'
+queue_app=mergify
 
 need_pr() {
   case ${1-} in
@@ -202,6 +234,11 @@ checks_for() {
   local runs statuses
   runs=$(api "repos/$repo_slug/commits/$1/check-runs?per_page=100" 2>/dev/null) || return 1
   statuses=$(api "repos/$repo_slug/commits/$1/status?per_page=100" 2>/dev/null) || statuses='{"statuses":[]}'
+  # With a queue, Mergify's check run is the queue's state, read by queue_status; a
+  # dequeue there must not also count as a red CI result.
+  if queue_on; then
+    runs=$(printf '%s' "$runs" | jq -c --arg a "$queue_app" '.check_runs |= map(select(.app.slug != $a))') || return 1
+  fi
   jq -n --argjson r "$runs" --argjson s "$statuses" \
     "(\$r | $runs_filter) + (\$s | $status_filter)" 2>/dev/null
 }
@@ -234,6 +271,21 @@ hook_check() {
   if printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then
     die 5 "$1 refused: $(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null || printf '%s' "$out")"
   fi
+}
+
+# queue_currency <rev> <label> <base> — with a merge queue, refuse only a conflict
+# with origin/<base> or a review workflow that differs from origin/<default>'s; the
+# test is queue-currency.sh, shared with deny-stale-pr.sh. The caller fetched the base.
+queue_currency() {
+  local out rc=0 wf
+  [ "$3" = "$default_branch" ] || git -C "$root" fetch -q origin "$default_branch" || die 3 "cannot fetch origin/$default_branch."
+  wf=$(factory_value review_workflow)
+  out=$("$here/queue-currency.sh" "$root" "$1" "$2" "$3" "$default_branch" "${wf:-.github/workflows/claude-review.yml}") || rc=$?
+  case $rc in
+    0) ;;
+    1) die 5 "$out" ;;
+    *) die 3 "$out" ;;
+  esac
 }
 
 # --- subcommands -----------------------------------------------------------
@@ -270,8 +322,12 @@ cmd_open() {
   tree_clean || die 5 "uncommitted changes; commit or stash them first."
 
   git -C "$root" fetch -q origin "$base" || die 3 "cannot fetch origin/$base."
-  git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
-    || die 5 "$branch is behind origin/$base. Merge it (git merge origin/$base), re-run the gate, then open."
+  if queue_on; then
+    queue_currency HEAD "$branch" "$base"
+  else
+    git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
+      || die 5 "$branch is behind origin/$base. Merge it (git merge origin/$base), re-run the gate, then open."
+  fi
 
   hook_check deny-ai-attribution.sh "$(jq -n --arg c "gh pr create --title x --body-file $body_file" '{tool_input:{command:$c}}')"
   printf '%s\n' "$title" | grep -qiE 'generated with claude|co-?authored-by|in collaboration with claude' \
@@ -303,8 +359,12 @@ cmd_ready() {
   tree_clean || die 5 "uncommitted changes: the gate stamp would not describe what is pushed."
   [ "$pr_head" = "$head" ] || die 5 "PR #$n's head is ${pr_head:0:8} but local HEAD is ${head:0:8}. Push (or pull) so they match."
   git -C "$root" fetch -q origin "$base" || die 3 "cannot fetch origin/$base."
-  git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
-    || die 5 "behind origin/$base. Mark draft, merge the base, re-run the gate, push, then ready."
+  if queue_on; then
+    queue_currency HEAD "PR #$n's head" "$base"
+  else
+    git -C "$root" merge-base --is-ancestor "origin/$base" HEAD \
+      || die 5 "behind origin/$base. Mark draft, merge the base, re-run the gate, push, then ready."
+  fi
   stamp_check || die 5 "no green gate for ${head:0:8}'s tree. Run: $here/pr-cycle.sh gate"
   if [ "$(printf '%s' "$pr" | jq -r .draft)" != true ]; then
     say "PR #$n is already ready."; return 0
@@ -314,8 +374,27 @@ cmd_ready() {
 
 cmd_unready() {
   local n=$1
+  queue_on && queue_rm "$n"
   [ "$(pr_json "$n" | jq -r .draft)" = true ] && { say "PR #$n is already a draft."; return 0; }
   set_draft "$n" draft
+}
+
+# queue_rm <n> — take the PR out of the merge queue by removing its label. A 404 (no
+# such label on it) is fine; any other failure stops the caller, because a push to a
+# PR still queued races the batch that may be landing it.
+queue_rm() {
+  local out
+  out=$(api -X DELETE "repos/$repo_slug/issues/$1/labels/$(label_enc "$mq_label")" 2>&1) \
+    && { say "PR #$1 is out of the merge queue ($mq_label label removed)."; return 0; }
+  case $out in
+    *404*|*"Not Found"*|*"does not exist"*) say "PR #$1 was not queued (no $mq_label label)."; return 0 ;;
+  esac
+  die 3 "could not remove the $mq_label label from PR #$1: $out" "Do not push to it until the label is off; remove it by hand."
+}
+
+cmd_unqueue() {
+  queue_on || { say "FACTORY.md sets no ci.merge_queue; nothing to unqueue."; return 0; }
+  queue_rm "$1"
 }
 
 # ci_read <n> — one read of the PR's CI, no sleeping. Sets ci_sha, ci_checks and
@@ -360,27 +439,34 @@ ci_read() {
 # A fix round is a distinct red result: the head sha plus the ids of its failed
 # runs. Reading the same red result twice (two events about one run, a status
 # call after a wait) counts once; a re-run that fails again counts again.
+# fix_round <n> <key> <what> — record a distinct red result and set `round` to how
+# many this PR has had. Past the cap, label the PR needs-human and exit 6.
+fix_round() {
+  local n=$1 fail_file
+  mkdir -p "$state_dir"; fail_file="$state_dir/pr-$n-ci-fails"
+  # A counter file from before rounds were keyed holds a bare number; start over.
+  grep -q ' ' "$fail_file" 2>/dev/null || rm -f "$fail_file"
+  grep -qxF "$2" "$fail_file" 2>/dev/null || echo "$2" >>"$fail_file"
+  round=$(wc -l <"$fail_file" | tr -d ' ')
+  if [ "$round" -gt "$max_rounds" ]; then
+    label_add "$n" "$label_needs_human"
+    die 6 "$3 on PR #$n for the $round time; the cap is $max_rounds fix rounds." \
+      "Stop and ask the user: name what failed, the root cause you found, and what each round tried."
+  fi
+}
+
 ci_verdict() {
-  local n=$1 fails fail_file key count marker
+  local n=$1 fails key marker
   [ "$ci_total" -gt 0 ] || die 3 "every workflow run on ${ci_sha:0:8} finished but reported no checks; nothing is green."
   printf '%s' "$ci_checks" | jq -r '.[] | "  \(.bucket | ascii_upcase)\t\(.name)\t\(.link // "")"' | sort
   fails=$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length')
-  mkdir -p "$state_dir"; fail_file="$state_dir/pr-$n-ci-fails"
   if [ "$fails" -gt 0 ]; then
     key="$ci_sha $(printf '%s' "$ci_checks" | jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .link // .name] | sort | join(",")')"
-    # A counter file from before rounds were keyed holds a bare number; start over.
-    grep -q ' ' "$fail_file" 2>/dev/null || rm -f "$fail_file"
-    grep -qxF "$key" "$fail_file" 2>/dev/null || echo "$key" >>"$fail_file"
-    count=$(wc -l <"$fail_file" | tr -d ' ')
-    if [ "$count" -gt "$max_rounds" ]; then
-      label_add "$n" "$label_needs_human"
-      die 6 "CI failed on PR #$n for the $count time; the cap is $max_rounds fix rounds." \
-        "Stop and ask the user: name the failing checks, the root cause you found, and what each round tried."
-    fi
-    die 1 "CI is NOT green on PR #$n (failure $count of $max_rounds allowed fix rounds)." \
+    fix_round "$n" "$key" "CI failed"
+    die 1 "CI is NOT green on PR #$n (failure $round of $max_rounds allowed fix rounds)." \
       "Root-cause it (gh run view <id> --log-failed), fix, then: pr-cycle.sh unready $n; push; pr-cycle.sh gate; pr-cycle.sh ship $n"
   fi
-  rm -f "$fail_file"
+  rm -f "$state_dir/pr-$n-ci-fails"
   [ "$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "pass")] | length')" -gt 0 ] \
     || say "WARNING: every check was skipped on ${ci_sha:0:8}; nothing actually ran."
   say "all checks passed on PR #$n (${ci_sha:0:8})."
@@ -416,6 +502,7 @@ not_settled() { # <n> <why>
 cmd_status() {
   local n=$1 rc=0 grace=${PR_CYCLE_SETTLE_GRACE:-15} pending
   case $grace in ''|*[!0-9]*) die 2 "PR_CYCLE_SETTLE_GRACE must be a whole number." ;; esac
+  queue_on && queue_status "$n"   # exits when the queue holds or held the PR
   ci_read "$n" || rc=$?
   if [ "$rc" -eq 10 ]; then
     pending=$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "pending")] | length')
@@ -429,6 +516,98 @@ cmd_status() {
     10) not_settled "$n" "CI is still running on PR #$n (${ci_sha:0:8}): $(printf '%s' "$ci_checks" | jq -r '[.[] | select(.bucket=="pending") | .name] | join(", ") | if . == "" then "a workflow run is finishing" else . end')" ;;
     11) not_settled "$n" "no CI run has started on PR #$n (${ci_sha:0:8}) yet." ;;
   esac
+}
+
+# queue_check_state <check-run-json> — `<verdict>\t<mergify state>` from Mergify's
+# queue check run on the PR head. The verdict is `queued` or `dequeued`.
+#
+# UNCONFIRMED: only an unqueued PR's run has been seen (conclusion neutral, summary
+# state "waiting"). Platform task 1.4 records the queued, merged and dequeued runs;
+# check this function against them. Until then a run that concluded failure or
+# cancelled is a dequeue and anything else is still queued. The state is base64url
+# JSON after `mergify.v1.` in output.summary, decoded for the message only.
+queue_check_state() {
+  local enc st verdict=queued
+  case $(printf '%s' "$1" | jq -r '.conclusion // ""') in failure|cancelled) verdict=dequeued ;; esac
+  enc=$(printf '%s' "$1" | jq -r '.output.summary // ""' | grep -o 'mergify\.v1\.[A-Za-z0-9_-]*' | head -1)
+  enc=${enc#mergify.v1.}
+  while [ $(( ${#enc} % 4 )) -ne 0 ]; do enc="$enc="; done
+  st=$(printf '%s' "$enc" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r '.state // empty' 2>/dev/null)
+  printf '%s\t%s\n' "$verdict" "$st"
+}
+
+# batch_commit <head> <base> — the commit that landed head: the first commit on the
+# base's first-parent line that contains it (with merge-batch, the batch's merge
+# commit, whose second parent holds the PR). Empty when it cannot be found locally.
+batch_commit() {
+  local c found=''
+  git -C "$root" fetch -q origin "$2" 2>/dev/null || return 0
+  for c in $(git -C "$root" rev-list --first-parent --max-count=300 "origin/$2" 2>/dev/null); do
+    git -C "$root" merge-base --is-ancestor "$1" "$c" 2>/dev/null || break
+    found=$c
+  done
+  printf '%s' "$found"
+}
+
+# queue_status <n> — status for a PR the merge queue holds or held: merged (exit 8),
+# merged-stale or dequeued (exit 1, a fix round), queued (exit 7). Returns, without
+# a verdict, for a PR the queue has nothing to do with, so status reads its CI.
+queue_status() {
+  local n=$1 pr sha base head_ref cmp landed run state title last
+  pr=$(pr_json "$n")
+  sha=$(printf '%s' "$pr" | jq -r .head.sha)
+  base=$(printf '%s' "$pr" | jq -r .base.ref)
+  head_ref=$(printf '%s' "$pr" | jq -r .head.ref)
+  if [ "$(printf '%s' "$pr" | jq -r '.merged_at // empty')" != "" ]; then
+    # merge-batch can mark a PR merged while a push that arrived as the batch landed
+    # is left out. The head is in the base only if the compare says behind/identical.
+    cmp=$(api "repos/$repo_slug/compare/$base...$sha" --jq .status 2>/dev/null) \
+      || die 3 "cannot compare ${sha:0:8} with $base; do not assume PR #$n landed whole."
+    case $cmp in
+      identical|behind)
+        landed=$(batch_commit "$sha" "$base")
+        die 8 "merged: PR #$n is on $base${landed:+ in ${landed:0:12}}. Carry on with the steps after the merge" \
+          "(Linear, deploy check against ${landed:+${landed:0:12}, }the first $base commit whose second parent contains ${sha:0:8}; teardown)." ;;
+      *)
+        die 1 "merged-stale: PR #$n shows merged, but its head ${sha:0:8} is not on $base: a push arrived as the batch landed." \
+          "The commits in git log origin/$base..${sha:0:12} did not land: open a follow-up PR with them." ;;
+    esac
+  fi
+  [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || return 0
+  run=$(api "repos/$repo_slug/commits/$sha/check-runs?per_page=100" 2>/dev/null \
+        | jq -c --arg c "$queue_check" --arg a "$queue_app" \
+            '[.check_runs[] | select(.name == $c and .app.slug == $a)] | max_by(.id) // empty' 2>/dev/null) \
+    || die 3 "cannot read the queue's check run on ${sha:0:8}."
+  [ -n "$run" ] || run='{}'
+  title=$(printf '%s' "$run" | jq -r '.output.title // empty')
+  if printf '%s' "$pr" | jq -e --arg l "$mq_label" '[.labels[]?.name] | index($l)' >/dev/null; then
+    IFS=$'\t' read -r verdict state <<<"$(queue_check_state "$run")"
+    if [ "$verdict" = queued ]; then
+      ci_running_since=$(printf '%s' "$run" | jq -r '.started_at // empty | fromdateiso8601' 2>/dev/null)
+      not_settled "$n" "queued: PR #$n is in the merge queue${title:+ ($title)}${state:+, Mergify state $state}; Mergify lands it. Nothing to do until it lands or leaves."
+    fi
+    queue_dequeued "$n" "$sha" "${title:-the queue check concluded $(printf '%s' "$run" | jq -r .conclusion)}" "run $(printf '%s' "$run" | jq -r .id)"
+  fi
+  # No label. If Mergify took it off last, the queue dropped the PR; if anyone else
+  # did (unqueue), the PR is back to being read for CI.
+  last=$(api "repos/$repo_slug/issues/$n/events?per_page=100" --paginate 2>/dev/null \
+         | jq -sc --arg l "$mq_label" '[add // [] | .[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == $l)] | last // empty' 2>/dev/null) \
+    || die 3 "cannot read PR #$n's label events."
+  [ -n "$last" ] || last='{}'
+  if [ "$(printf '%s' "$last" | jq -r .event)" = unlabeled ] \
+     && printf '%s' "$last" | jq -e '.actor.login | test("^mergify")' >/dev/null 2>&1; then
+    [ "$(queue_check_state "$run" | cut -f1)" = dequeued ] || title=''
+    queue_dequeued "$n" "$sha" "${title:-Mergify removed the $mq_label label}" "label $(printf '%s' "$last" | jq -r '.created_at // .id // ""')"
+  fi
+  return 0
+}
+
+# queue_dequeued <n> <sha> <reason> <round id> — the queue dropped the PR: a fix round, like red CI.
+queue_dequeued() {
+  fix_round "$1" "$2 dequeued $4" "Dequeued"
+  die 1 "dequeued: $3" \
+    "PR #$1 left the merge queue (failure $round of $max_rounds allowed fix rounds). Treat it like a red check: read the batch's CI run," \
+    "root-cause it, then: pr-cycle.sh unqueue $1; pr-cycle.sh unready $1; fix and push; pr-cycle.sh gate; pr-cycle.sh ship $1; merge again once green."
 }
 
 # wait <n> — the blocking fallback, for a session with no event channel (a local
@@ -524,6 +703,8 @@ cmd_merge() {
     *) die 5 "no review recorded for ${sha:0:8}. Do not merge an unreviewed head." ;;
   esac
 
+  if queue_on; then queue_pr "$n" "$delete_branch"; return 0; fi
+
   out=$(api -X PUT "repos/$repo_slug/pulls/$n/merge" -f merge_method=merge -f sha="$sha" 2>&1) \
     || die 3 "merge of PR #$n failed: $out"
   say "merged PR #$n ($head_ref -> $base) at ${sha:0:8}."
@@ -533,6 +714,25 @@ cmd_merge() {
   fi
   [ "$base" = "$default_branch" ] && say "merging to $default_branch deploys; confirm the deploy run's image tag matches the merge commit."
   return 0
+}
+
+# queue_pr <n> <delete_branch> — merge's last step with a merge queue: the pre-queue
+# check, then the label. Mergify, not this script, lands the PR.
+queue_pr() {
+  local n=$1 out rc=0
+  [ "$2" = yes ] && say "note: --delete-branch ignored with a merge queue: the repository deletes the branch when the PR lands, and deleting it now would close the PR."
+  if [ -n "$mq_pre" ]; then
+    # Exit 0 passes; anything else, 2 included (queue-check's "not open"), refuses.
+    out=$(cd "$root" && GH_REPO=$repo_slug bash -c "$mq_pre \"\$1\"" pre_queue "$n" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || die 5 "the pre-queue check refused PR #$n (\`$mq_pre $n\` exited $rc):" "$out" \
+      "Fix what it names (unqueue, unready, push, gate, ship), then merge again."
+    [ -z "$out" ] || printf '%s\n' "$out"
+  fi
+  out=$(api -X POST "repos/$repo_slug/issues/$n/labels" -f "labels[]=$mq_label" 2>&1) \
+    || die 3 "could not add the $mq_label label to PR #$n, so it is NOT queued: $out"
+  say "queued #$n; Mergify lands it."
+  say "Next: on each PR event (and one backstop reminder) run pr-cycle.sh status $n. Every step after the merge"
+  say "(Linear, deploy check, teardown, the next action) waits until status prints merged. Before any push to this PR: pr-cycle.sh unqueue $n."
 }
 
 sub=${1-}
@@ -547,5 +747,6 @@ case $sub in
   ship)    need_pr "${1-}"; cmd_ship "$@" ;;
   handoff) need_pr "${1-}"; cmd_handoff "$1" ;;
   merge)   need_pr "${1-}"; cmd_merge "$@" ;;
-  *) die 2 "usage: pr-cycle.sh gate | open [--base B] --title T --body-file F | ready|unready|status|wait|handoff <n> | ship <n> [--wait] | merge <n> [--dispositioned] [--delete-branch]" ;;
+  unqueue) need_pr "${1-}"; cmd_unqueue "$1" ;;
+  *) die 2 "usage: pr-cycle.sh gate | open [--base B] --title T --body-file F | ready|unready|unqueue|status|wait|handoff <n> | ship <n> [--wait] | merge <n> [--dispositioned] [--delete-branch]" ;;
 esac
