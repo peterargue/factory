@@ -12,7 +12,8 @@
 #   - a re-run that passed supersedes the earlier failed run of the same check
 #   - wait/status exit 1, 1, then 6 on distinct repeated failures, a red result
 #     read twice counts once, and green resets the count
-#   - status never sleeps: not-settled is exit 7, not a wait
+#   - status never waits on CI: not-settled is exit 7 with a backstop time; merged or
+#     closed is exit 8
 #   - ship returns after marking ready and attended; ship --wait still blocks
 #   - merge refuses a spec PR, a missing required check, and unanswered findings
 #
@@ -166,6 +167,30 @@ runs '[{"id":10,"name":"Go","status":"completed","conclusion":"success","html_ur
 expect "status on green" 0 "$(run status 7)"
 pr_fixture true work
 expect "status refuses a draft" 5 "$(run status 7)"
+pr_fixture false work
+# Every check done but the workflow run not flipped yet: one grace re-read, then 7.
+runs '[{"id":11,"name":"Go","status":"completed","conclusion":"success","html_url":"u"}]'
+wfruns '[{"status":"in_progress","conclusion":null,"run_started_at":"2020-01-01T00:00:00Z"}]'
+expect "status with only the run's own status lagging says not yet" 7 "$(PR_CYCLE_SETTLE_GRACE=0 run status 7)"
+grep -q "recheck-in: 10" "$work/out" \
+  && echo "ok   [an overdue run asks for a backstop in 10 minutes]" || { echo "FAIL [an overdue run asks for a backstop in 10 minutes]"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); }
+grep -q "send_later" "$work/out" \
+  && echo "ok   [not settled names the backstop reminder]" || { echo "FAIL [not settled names the backstop reminder]"; fails=$((fails + 1)); }
+wfruns "[{\"status\":\"in_progress\",\"conclusion\":null,\"run_started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
+runs '[{"id":12,"name":"Go","status":"in_progress","conclusion":null,"html_url":"u"}]'
+expect "status on a fresh run says not yet" 7 "$(PR_CYCLE_EXPECTED_MINUTES=25 run status 7)"
+grep -Eq "recheck-in: 2[45]" "$work/out" \
+  && echo "ok   [a fresh run's backstop is the rest of the expected time]" || { echo "FAIL [a fresh run's backstop is the rest of the expected time]"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); }
+wfruns '[{"status":"completed","conclusion":"skipped"},{"status":"completed","conclusion":"success"}]'
+runs '[{"id":10,"name":"Go","status":"completed","conclusion":"success","html_url":"u"}]'
+# Already merged or closed: nothing to wait on, whatever CI says.
+jq -n --arg s "$sha" '{number:7,state:"closed",merged_at:"2026-12-05T17:52:10Z",draft:false,head:{sha:$s,ref:"work"},base:{ref:"main"}}' \
+  >"$fix/repos_acme_widget_pulls_7.json"
+expect "status on a merged PR says so" 8 "$(run status 7)"
+grep -q "MERGED" "$work/out" && echo "ok   [merged is named]" || { echo "FAIL [merged is named]"; fails=$((fails + 1)); }
+jq -n --arg s "$sha" '{number:7,state:"closed",merged_at:null,draft:false,head:{sha:$s,ref:"work"},base:{ref:"main"}}' \
+  >"$fix/repos_acme_widget_pulls_7.json"
+expect "status on a closed PR says so" 8 "$(run status 7)"
 pr_fixture false work
 
 # --- ship hands off to events; handoff gives the PR to the tender ------------------
