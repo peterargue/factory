@@ -14,6 +14,9 @@
 #   - review findings for the head label factory:review-findings; a clean review
 #     or findings for an older commit do not
 #   - a person's changes_requested labels it; a bot's review event does not
+#   - the merge queue's check run (Mergify) concluding failure labels factory:ci-red;
+#     its other conclusions and other check runs do not, and the job's `if:` keeps
+#     every non-Mergify check run from starting a job at all
 #
 #   tests/check-factory-signal.sh
 
@@ -52,7 +55,7 @@ if [ -n "$jqf" ]; then jq -r "$jqf" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$work/bin/gh"
 
-export PATH="$work/bin:$PATH" FIXDIR="$fix" REPO=acme/widget CI_WORKFLOW=CI REVIEW_WORKFLOW="Claude PR Review"
+export PATH="$work/bin:$PATH" FIXDIR="$fix" REPO=acme/widget CI_WORKFLOW=CI REVIEW_WORKFLOW="Claude PR Review" QUEUE_CHECK="Mergify Merge Queue"
 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
@@ -66,6 +69,12 @@ run_event() { # name conclusion sha [prs-json]
   [ $# -ge 4 ] && prs=$4
   jq -n --arg n "$1" --arg c "$2" --arg s "$3" --argjson p "$prs" \
     '{workflow_run:{name:$n,conclusion:$c,head_sha:$s,event:"pull_request",pull_requests:$p}}' >"$work/event.json"
+}
+check_run_event() { # name conclusion sha [app] [prs-json]
+  local prs='[{"number":7}]'
+  [ $# -ge 5 ] && prs=$5
+  jq -n --arg n "$1" --arg c "$2" --arg s "$3" --arg a "${4:-mergify}" --argjson p "$prs" \
+    '{check_run:{name:$n,conclusion:$c,head_sha:$s,app:{slug:$a},pull_requests:$p}}' >"$work/event.json"
 }
 review_event() { # state user-type
   jq -n --arg s "$1" --arg t "$2" --arg h "$head" \
@@ -108,6 +117,30 @@ marker findings "$old";                     check "findings for an older commit"
 review_event changes_requested User;        check "a person requests changes" pull_request_review factory:review-findings
 review_event changes_requested Bot;         check "a bot's review event" pull_request_review none
 review_event commented User;                check "a person's comment-only review" pull_request_review none
+
+pr false "$head" '["queue"]'
+check_run_event "Mergify Merge Queue" failure "$head";   check "the merge queue dequeued the head" check_run factory:ci-red
+check_run_event "Mergify Merge Queue" neutral "$head";   check "a queue check that is only waiting" check_run none
+check_run_event "Mergify Merge Queue" success "$head";   check "a queue check that landed" check_run none
+check_run_event "Mergify Merge Queue" failure "$old";    check "a dequeue of an older commit" check_run none
+check_run_event "Rule: label" failure "$head";           check "another Mergify check run" check_run none
+check_run_event "Mergify Merge Queue" failure "$head" github-actions; check "a check run from another app" check_run none
+check_run_event "Mergify Merge Queue" failure "$head" mergify '[]'
+check "finds the dequeued PR from the commit when the run lists none" check_run factory:ci-red
+pr false "$head" '["queue","factory:attended"]'
+check_run_event "Mergify Merge Queue" failure "$head";   check "an attended PR's dequeue is left to its session" check_run none
+
+# The job's own `if:` is what keeps the ~19 other check runs per CI run from queueing
+# a job at all, so it is read from the template rather than trusted.
+on_block=$(awk '/^on:/{on=1; next} on && /^[^ ]/{exit} on{print}' "$tpl")
+job_if=$(awk '/^  signal:/{on=1} on && /^    if:/{print; exit}' "$tpl")
+if printf '%s\n' "$on_block" | grep -A1 -q '^  check_run:' && printf '%s\n' "$on_block" | grep -A1 '^  check_run:' | grep -q 'types: \[completed\]'; then
+  echo "ok   [the workflow listens for completed check runs]"
+else echo "FAIL [the workflow listens for completed check runs]"; fails=$((fails + 1)); fi
+case $job_if in
+  *"github.event_name != 'check_run'"*"github.event.check_run.app.slug == 'mergify'"*) echo "ok   [the job's if: admits only Mergify's check runs]" ;;
+  *) echo "FAIL [the job's if: admits only Mergify's check runs]: '$job_if'"; fails=$((fails + 1)) ;;
+esac
 
 if [ "$fails" -gt 0 ]; then echo "check-factory-signal: $fails failure(s)" >&2; exit 1; fi
 echo "check-factory-signal: all checks passed"

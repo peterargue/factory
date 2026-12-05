@@ -1,8 +1,9 @@
 # .github/workflows/factory-signal.yml — copy into a factory repo and set the two
 # workflow names under `workflows:` to this repo's CI and review workflows.
 #
-# WHAT IT DOES. Turns "CI went red" and "the review found something" into a label
-# on the pull request. The label is what starts the factory's GitHub-triggered
+# WHAT IT DOES. Turns "CI went red", "the review found something" and, in a repo
+# that lands PRs through a Mergify merge queue (FACTORY.md ci.merge_queue), "the
+# queue dequeued it" into a label on the pull request. The label is what starts the factory's GitHub-triggered
 # scheduled task (`pull_request.labeled`, filtered to these labels), which runs the
 # plugin's `tend-pr` skill. Nobody polls: GitHub tells the workflow, the workflow
 # tells the task.
@@ -10,6 +11,11 @@
 # WHY A LABEL. Scheduled-task GitHub triggers fire on pull request, issue and
 # release events only, not on check runs, workflow runs or review comments. A
 # label is a pull request event, carries no secret, and stays visible on the PR.
+#
+# CHECK RUNS. Only the merge queue's check run matters here, and every CI run makes
+# ~19 others. The job's `if:` admits only the Mergify app's, so the rest never queue
+# a job or wake a runner. Without a merge queue no Mergify check run ever arrives
+# and the trigger costs nothing; delete it if you like.
 #
 # WHAT IT LEAVES ALONE. A PR labelled factory:attended (a live session shipped it
 # and is subscribed to its events) or factory:needs-human (past its fix-round cap),
@@ -31,6 +37,8 @@ on:
     types: [completed]
   pull_request_review:
     types: [submitted]
+  check_run:
+    types: [completed]
 
 permissions:
   contents: read
@@ -39,12 +47,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: factory-signal-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+  group: factory-signal-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.check_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
   signal:
     name: Label the PR for the tender
+    if: ${{ github.event_name != 'check_run' || github.event.check_run.app.slug == 'mergify' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -56,6 +65,7 @@ jobs:
           EVENT_PATH: ${{ github.event_path }}
           CI_WORKFLOW: CI                  # must match the first name under `workflows:`
           REVIEW_WORKFLOW: Claude PR Review   # and the second
+          QUEUE_CHECK: Mergify Merge Queue    # the merge queue's check run on a PR head
         run: |
           # --- factory-signal script start ---
           set -uo pipefail
@@ -80,7 +90,7 @@ jobs:
           # prs_for <sha> — open PR numbers whose head is sha.
           prs_for() {
             local from_event
-            from_event=$(ev '[.workflow_run.pull_requests[]?.number] | .[]')
+            from_event=$(ev '[(.workflow_run // .check_run).pull_requests[]?.number] | .[]')
             if [ -n "$from_event" ]; then echo "$from_event"; return; fi
             gh api "repos/$REPO/commits/$1/pulls" --jq '.[] | select(.state == "open") | .number'
           }
@@ -106,6 +116,15 @@ jobs:
               else
                 say "workflow '$name' is not one this repo watches"
               fi
+              ;;
+            check_run)
+              # The job's if: admitted only Mergify's runs. A dequeue concludes
+              # failure on the PR head; the tender treats it like red CI.
+              name=$(ev .check_run.name); conclusion=$(ev .check_run.conclusion); sha=$(ev .check_run.head_sha)
+              [ "$(ev .check_run.app.slug)" = mergify ] && [ "$name" = "$QUEUE_CHECK" ] \
+                || { say "check run '$name' is not the merge queue's"; exit 0; }
+              [ "$conclusion" = failure ] || { say "merge queue $conclusion; nothing to do"; exit 0; }
+              for n in $(prs_for "$sha"); do label_pr "$n" "$sha" factory:ci-red; done
               ;;
             pull_request_review)
               state=$(ev .review.state); type=$(ev .review.user.type)
