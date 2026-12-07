@@ -22,7 +22,11 @@
 # non-zero exit stops it), then adds label <l> instead of merging: Mergify tests the
 # PR in a batch on the latest base and lands it. `status` on a PR the queue holds
 # reports queued (exit 7), merged / merged-stale, or dequeued: <reason> (exit 1, a
-# fix round like red CI). Every post-merge step waits for `merged`. `open` and
+# fix round like red CI). Every post-merge step waits for `merged`. Mergify puts a
+# dequeued PR back by itself only after a new commit, so `merge` on a PR its queue
+# dropped also asks Mergify's API to queue it again (a flaky failure: nothing to push).
+# The API key never passes through here: a network secret for api.mergify.com adds
+# it, or MERGIFY_API_KEY outside the cloud. `open` and
 # `ready` stop refusing a branch merely behind its base and refuse only a conflict
 # with it, or a review workflow that differs from the default branch's. Without the
 # key (or with `none`), every subcommand behaves as it always has.
@@ -149,6 +153,19 @@ queue_on() { [ -n "$mq_label" ]; }
 # Mergify's check run on a PR head: name and app as seen on platform (design D5).
 queue_check='Mergify Merge Queue'
 queue_app=mergify
+mergify_url=${PR_CYCLE_MERGIFY_API:-https://api.mergify.com/v1}
+curl_bin=${PR_CYCLE_CURL:-curl}
+
+# queue_run <sha> — the newest Mergify queue check run on a commit, or {}.
+queue_run() {
+  local run
+  run=$(api "repos/$repo_slug/commits/$1/check-runs?per_page=100" 2>/dev/null \
+        | jq -c --arg c "$queue_check" --arg a "$queue_app" \
+            '[.check_runs[] | select(.name == $c and .app.slug == $a)] | max_by(.id) // empty' 2>/dev/null) \
+    || return 1
+  [ -n "$run" ] || run='{}'
+  printf '%s' "$run"
+}
 
 need_pr() {
   case ${1-} in
@@ -577,11 +594,7 @@ queue_status() {
     esac
   fi
   [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || return 0
-  run=$(api "repos/$repo_slug/commits/$sha/check-runs?per_page=100" 2>/dev/null \
-        | jq -c --arg c "$queue_check" --arg a "$queue_app" \
-            '[.check_runs[] | select(.name == $c and .app.slug == $a)] | max_by(.id) // empty' 2>/dev/null) \
-    || die 3 "cannot read the queue's check run on ${sha:0:8}."
-  [ -n "$run" ] || run='{}'
+  run=$(queue_run "$sha") || die 3 "cannot read the queue's check run on ${sha:0:8}."
   title=$(printf '%s' "$run" | jq -r '.output.title // empty')
   if printf '%s' "$pr" | jq -e --arg l "$mq_label" '[.labels[]?.name] | index($l)' >/dev/null; then
     IFS=$'\t' read -r verdict state <<<"$(queue_check_state "$run")"
@@ -613,7 +626,26 @@ queue_dequeued() {
   fix_round "$1" "$2 dequeued $4" "Dequeued"
   die 1 "dequeued: $3" \
     "PR #$1 left the merge queue (failure $round of $max_rounds allowed fix rounds). Treat it like a red check: read the batch's CI run," \
-    "root-cause it, then: pr-cycle.sh unqueue $1; pr-cycle.sh unready $1; fix and push; pr-cycle.sh gate; pr-cycle.sh ship $1; merge again once green."
+    "root-cause it, then: pr-cycle.sh unqueue $1; pr-cycle.sh unready $1; fix and push; pr-cycle.sh gate; pr-cycle.sh ship $1; merge again once green." \
+    "If the failure is not this PR's (a flaky test, or red on $default_branch too), push nothing: run pr-cycle.sh merge $1 again, which asks Mergify to requeue it."
+}
+
+# requeue <n> — ask Mergify's API to queue a PR its queue dropped. Mergify answers 202
+# once it has recorded the request; the PR enters when it meets queue_conditions.
+requeue() {
+  local n=$1 body code
+  body=$(mktemp)
+  code=$("$curl_bin" -sS -o "$body" -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer ${MERGIFY_API_KEY:-added-by-network-secret}" \
+    "$mergify_url/repos/$repo_slug/merge-queue/pull/$n/queue" 2>>"$body") || code=000
+  case $code in
+    2??) rm -f "$body"; say "asked Mergify to requeue #$n (HTTP $code)."; return 0 ;;
+  esac
+  if grep -q PULL_REQUEST_ALREADY_QUEUED "$body" 2>/dev/null; then rm -f "$body"; say "#$n is already queued."; return 0; fi
+  local why; why=$(head -c 300 "$body"); rm -f "$body"
+  die 6 "Mergify's API did not requeue #$n (HTTP $code): $why" \
+    "The queue dropped it and only a new commit or a queue request brings it back. Ask the owner to give this environment a" \
+    "Mergify application key (Merge Queue read & write) as a network secret for api.mergify.com, or to post \`@mergifyio queue\` on the PR."
 }
 
 # wait <n> — the blocking fallback, for a session with no event channel (a local
@@ -734,8 +766,14 @@ queue_pr() {
       "Fix what it names (unqueue, unready, push, gate, ship), then merge again."
     [ -z "$out" ] || printf '%s\n' "$out"
   fi
+  local sha run dropped=no
+  sha=$(pr_json "$n" | jq -r .head.sha)
+  run=$(queue_run "$sha") || die 3 "cannot read the queue's check run on ${sha:0:8}."
+  [ "$(queue_check_state "$run" | cut -f1)" = dequeued ] && dropped=yes
   out=$(api -X POST "repos/$repo_slug/issues/$n/labels" -f "labels[]=$mq_label" 2>&1) \
     || die 3 "could not add the $mq_label label to PR #$n, so it is NOT queued: $out"
+  # The queue dropped this head: the label alone does not bring it back.
+  [ "$dropped" = yes ] && requeue "$n"
   say "queued #$n; Mergify lands it."
   say "Next: on each PR event (and one backstop reminder) run pr-cycle.sh status $n. Every step after the merge"
   say "(Linear, deploy check, teardown, the next action) waits until status prints merged. Before any push to this PR: pr-cycle.sh unqueue $n."
