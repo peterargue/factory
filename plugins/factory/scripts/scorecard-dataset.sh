@@ -38,6 +38,13 @@ jq -s --arg mode "$mode" '
         tokens_cache_read: $m.tokens.cache_read, tokens_cache_write: $m.tokens.cache_write,
         cache_hit_rate: $m.tokens.cache_hit_rate, cost_usd_list: $m.tokens.cost_usd_list,
         peak_window_utilization: $m.tokens.peak_window_utilization,
+        # Which sessions the token numbers cover, and the cost of each project in them.
+        token_scope: (if $m.tokens == null then null
+                      elif ($m.tokens.sources // [] | index("usage-service")) != null then "all projects"
+                      else "one project, saved threads" end),
+        cost_usd_by_project: (if $m.tokens.by_project == null then null else
+          [$m.tokens.by_project | to_entries | sort_by(-.value.cost_usd_list)[]
+           | "\(.key) $\(.value.cost_usd_list | round)"] | join(", ") end),
         parked_owner_hours: $m.waits_on_owner.parked_owner_hours,
         longest_park_hours: $m.waits_on_owner.longest_park_hours,
         parks_mid_build: $m.waits_on_owner.parks, prep_questions: $m.waits_on_owner.prep_questions,

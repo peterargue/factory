@@ -162,6 +162,56 @@ check "dataset keeps old weeks" '[.rows[] | [.week, .prs_merged]]'       '[["202
 check "dataset tokens"        '.rows[1] | [.sessions,.tokens_cache_read,.cache_hit_rate,.cost_usd_list]' '[4,1400,0.798,1.71]'
 check "dataset waits"         '.rows[1] | [.parked_owner_hours,.parks_mid_build,.prep_questions,.idle_hours_all_parked]' '[60,2,3,24]'
 
+# The usage service covers every project. A saved response holds:
+#   cloud  portal, cse_s3 (so saved session s3 is left out), 1h and 5m cache writes and
+#          a web search, priced from the table: 0.904
+#   ci     portal, carries its own cost_usd: 0.5
+#   mac    kb: an unpriced model (counted at $0), a fast-mode row (2x: 40), and a row
+#          after the window
+# Saved sessions without s3: 3 sessions, 210/115/1100/105, $1.51.
+mkdir "$tmp/usage"
+cat > "$tmp/usage/week.json" <<'EOF'
+{"from":"2026-11-12","to":"2026-11-19","sources":["cloud-claude-code","ci-review","mac-claude-code"],"summaries":[
+ {"schema":1,"source":"cloud-claude-code","project":"portal","host":"cloud","session":"c1","remote_session":"cse_s3","date":"2026-11-13","rows":[
+  {"hour":10,"model":"claude-opus-5-5","speed":"standard","subagent":false,"responses":3,"input_tokens":1000,"output_tokens":2000,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":100000,"cache_creation_1h_input_tokens":50000,"web_search_requests":1,"cost_usd":null}]},
+ {"schema":1,"source":"ci-review","project":"portal","host":"gha","session":"9-1","date":"2026-11-14","rows":[
+  {"hour":9,"model":"claude-sonnet-5-5","speed":"standard","subagent":false,"responses":1,"input_tokens":10,"output_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0,"cache_creation_1h_input_tokens":0,"web_search_requests":0,"cost_usd":"0.5"}]},
+ {"schema":1,"source":"mac-claude-code","project":"kb","host":"mac","session":"m1","date":"2026-11-12","rows":[
+  {"hour":0,"model":"claude-mystery","speed":"standard","subagent":false,"responses":1,"input_tokens":5,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"cache_creation_1h_input_tokens":0,"web_search_requests":0,"cost_usd":null},
+  {"hour":1,"model":"claude-opus-5-5","speed":"fast","subagent":true,"responses":1,"input_tokens":0,"output_tokens":1000000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"cache_creation_1h_input_tokens":0,"web_search_requests":0,"cost_usd":null}]},
+ {"schema":1,"source":"mac-claude-code","project":"kb","host":"mac","session":"m1","date":"2026-11-19","rows":[
+  {"hour":0,"model":"claude-opus-5-5","speed":"standard","subagent":false,"responses":1,"input_tokens":7,"output_tokens":7,"cache_read_input_tokens":7,"cache_creation_input_tokens":7,"cache_creation_1h_input_tokens":0,"web_search_requests":0,"cost_usd":null}]}],
+ "invalid":[{"name":"v1/usage/source=ci-review/date=2026-11-14/host=gha/session=8-1/usage-1-abc.json","reason":"hash"}]}
+EOF
+(cd "$tmp/repo" && SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z --until 2026-11-19T00:00:00Z \
+   --usage "$tmp/usage" --sessions "$tmp/sessions") > "$tmp/out.json"
+check "all-project tokens"    '.metrics.tokens | [.sessions,.input,.output,.cache_read,.cache_write,.cost_usd_list]' '[6,1225,1002220,1002100,100105,42.91]'
+check "sources read"          '.metrics.tokens.sources'                   '["usage-service","sessions"]'
+check "no session twice"      '.metrics.tokens | [.sessions_in_usage, .sessions_started_before]' '[1,0]'
+check "cost by project"       '.metrics.tokens.by_project | map_values(.cost_usd_list)' '{"kb":40,"portal":1.4,"sessions":1.51}'
+check "tokens by source"      '.metrics.tokens.by_source | keys'          '["ci-review","cloud-claude-code","mac-claude-code","sessions"]'
+check "unpriced, invalid"     '.metrics.tokens | [.unpriced_models, .invalid_summaries]' '[["claude-mystery"],1]'
+cp "$tmp/out.json" "$tmp/week.json"
+"$(dirname "$script")/scorecard-dataset.sh" weeks "$tmp/week.json" > "$tmp/out.json"
+check "dataset token scope"   '.rows[0] | [.token_scope, .cost_usd_by_project]' '["all projects","kb $40, sessions $2, portal $1"]'
+
+# The service itself: a stub curl answers the window's UTC days, and a failed read exits 3.
+mkdir "$tmp/bin"
+cat > "$tmp/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"https://usage.test/v1/usage?from=2026-11-12&to=2026-11-18"*) cat "$tmp/usage/week.json" ;;
+  *) exit 22 ;;
+esac
+EOF
+chmod +x "$tmp/bin/curl"
+(cd "$tmp/repo" && PATH="$tmp/bin:$PATH" SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z \
+   --until 2026-11-19T00:00:00Z --usage https://usage.test/) > "$tmp/out.json"
+check "usage service read"    '.metrics.tokens | [.sessions,.cost_usd_list,.sources]' '[3,41.4,["usage-service"]]'
+rc=0; (cd "$tmp/repo" && PATH="$tmp/bin:$PATH" SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z \
+   --until 2026-11-19T00:00:00Z --usage https://down.test >/dev/null 2>&1) || rc=$?
+if [ "$rc" = 3 ]; then echo "ok   [usage read fails] exit 3"; else echo "FAIL [usage read fails] exit $rc, want 3"; fail=1; fi
+
 # Without --threads or --logs those two are unknown, not zero.
 (cd "$tmp/repo" && SCORECARD_GH="$tmp/gh" "$script" --since 2026-11-12T00:00:00Z --until 2026-11-19T00:00:00Z) > "$tmp/out.json"
 check "asks unknown"          '.metrics.asks_of_owner'                    'null'
