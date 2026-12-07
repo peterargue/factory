@@ -321,7 +321,8 @@ mq_run() { # conclusion-or-null status title [summary]
     '{id:90,name:"Mergify Merge Queue",app:{slug:"mergify"},status:$st,conclusion:(if $c == "null" then null else $c end),
       started_at:"2020-01-01T00:00:00Z",html_url:"m",output:{title:$t,summary:$sm}}'
 }
-queued_summary="<span itemprop=\"mergify-state\">mergify.v1.$(printf '{"state":"waiting"}' | base64 | tr '+/' '-_' | tr -d '=')</span>"
+mq_summary() { printf '<span itemprop="mergify-state">mergify.v1.%s</span>' "$(printf '{"state":"%s"}' "$1" | base64 | tr '+/' '-_' | tr -d '=')"; }
+queued_summary=$(mq_summary queued)
 runs "[{\"id\":10,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"},$(mq_run null in_progress "The pull request is queued" "$queued_summary")]"
 wfruns '[{"status":"completed","conclusion":"success"}]'
 pr_fixture false work '["queue"]'
@@ -331,6 +332,11 @@ ok_if "...names it queued" grep -q "queued" "$work/out"
 ok_if "...with a backstop" grep -q "recheck-in:" "$work/out"
 runs "[$(mq_run neutral completed "Waiting for conditions" "$queued_summary")]"
 expect "a labelled PR whose queue check is neutral is still queued" 7 "$(run status 7)"
+# Seen on platform 2026-12-05: labelled, every condition met, Mergify never took it.
+runs "[$(mq_run neutral completed "Merge queue is ready" "$(mq_summary waiting)")]"
+expect "a labelled PR Mergify has not taken is not yet settled" 7 "$(run status 7)"
+ok_if "...and says it is waiting, not queued" grep -q "^pr-cycle: waiting: PR #7 carries the queue label but Mergify has not queued it" "$work/out"
+ok_if "...never calling it queued" sh -c "! grep -q 'is in the merge queue' '$work/out'"
 runs "[{\"id\":10,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"u\"},$(mq_run failure completed "The batch failed its checks")]"
 expect "a failed queue check is a dequeue" 1 "$(run status 7)"
 ok_if "...that names Mergify's reason" grep -q "dequeued: The batch failed its checks" "$work/out"
