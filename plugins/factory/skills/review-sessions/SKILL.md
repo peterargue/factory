@@ -80,7 +80,7 @@ Count the same way every week; if you change a definition, note it under the tab
 
 The scorecard is the factory's weekly numbers on one dashboard: PRs merged, first-pass
 CI, review findings and rework pushes per PR, asks of Peter, usage-window hits, and the
-tokens and cache use of the project's thread sessions.
+tokens and cache use of every project's sessions (the usage service), or of this project's threads where it is out of reach.
 `scorecard.sh` computes them; you only gather what it cannot reach and publish.
 
 1. **Save the threads.** For every thread with activity in the week (`list_threads`
@@ -105,6 +105,13 @@ tokens and cache use of the project's thread sessions.
 5. **Run it** from the repo checkout, for the Monday-to-Monday UTC week that just ended:
    `"${CLAUDE_PLUGIN_ROOT}"/scripts/scorecard.sh --since <Mon> --until <next Mon> --logs --threads <scratch>/threads --sessions <scratch>/sessions --maps <scratch>/maps --owner <owner's name as the maps write it> > <Mon>.json`.
    Definitions are in `scorecard.sh --help`; never count by hand.
+   Where the environment reaches the session archive's usage service (an
+   `archive-usage-…run.app` host with an injected token), also pass
+   `--usage https://<that host> --sessions-label <this project's name>`, so tokens
+   cover every project, Mac sessions and CI reviews too; keep `--sessions` for this
+   project's threads the archive may not hold. Save the service's answer beside the
+   week's other inputs (`curl` the same `/v1/usage?from=&to=` into `<scratch>/usage/`)
+   so the week can be re-run.
 6. **Store the week** at `/mnt/project-files/workflow/scorecard/<Mon>.json`, beside the
    earlier weeks.
 7. **Publish.** Download the dashboard's current `weeks` and `prs` files (Artifact read

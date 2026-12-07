@@ -3,7 +3,7 @@
 # better. review-sessions runs it every Monday and publishes the result.
 #
 #   scorecard.sh [--since ISO] [--until ISO] [--threads DIR] [--sessions DIR] [--logs]
-#                [--maps DIR [--owner NAME]]
+#                [--usage URL|PATH] [--sessions-label NAME] [--maps DIR [--owner NAME]]
 #
 # Prints one JSON object: the week, a `metrics` block and a `prs` list with each
 # merged PR's own numbers, so any figure can be traced to the PRs behind it.
@@ -32,12 +32,13 @@
 #                     which downloads each failed review job's log). null when neither
 #                     source was read. With --sessions, also every rate-limit event
 #                     whose status was not `allowed`.
-#   tokens            From --sessions only: tokens the sessions used in the window,
-#                     summed over every model (input, output, cache reads, cache
-#                     writes), the cache hit rate (cache reads over all input-side
-#                     tokens), list-price cost, the peak weekly-window utilization any
-#                     rate-limit event reported, and the same token counts by model.
-#                     null without --sessions.
+#   tokens            From --usage and --sessions: tokens used in the window, summed
+#                     over every model (input, output, cache reads, cache writes), the
+#                     cache hit rate (cache reads over all input-side tokens),
+#                     list-price cost, the peak weekly-window utilization any
+#                     rate-limit event reported, and the same numbers by model, by
+#                     project and by source. `sources` names what was read. null
+#                     without either.
 #   waits_on_owner    From --maps only: how long driven work waited on the owner, read
 #                     from the project maps' run logs by scorecard-waits.sh (parked
 #                     hours on the owner and on others, the longest park, parks asked
@@ -60,10 +61,28 @@
 # counts whole, and `tokens.sessions_started_before` says how many did: save a
 # list_events page from before --since for those, or accept the overcount.
 #
+# --usage reads the session archive's usage service (agent-archive spec usage-summaries):
+# a base URL such as https://archive-usage-<n>.run.app, asked for
+# /v1/usage?from=&to= over the window's UTC days, or a saved response (a file, or a
+# directory of them). It covers every project and source the archive holds: Mac and
+# cloud Claude Code sessions and CI reviews. Rows count when their UTC hour starts in
+# the window. A row with its own cost_usd (CI) keeps it; others are priced from
+# scorecard-prices.json (SCORECARD_PRICES), and a model missing there is counted at $0
+# and listed in `tokens.unpriced_models`. Summaries the service rejected are counted in
+# `tokens.invalid_summaries`. The service's token is normally injected by the
+# environment's network proxy; ARCHIVE_USAGE_TOKEN, if set, is sent as a Bearer token.
+#
+# With both, --sessions adds the threads the archive does not hold (a project whose
+# environment does not ship transcripts). A saved session whose id is also a usage
+# summary's remote_session (session_X and cse_X) is left out, so nothing counts twice;
+# `tokens.sessions_in_usage` says how many were. --sessions-label NAME (default
+# `sessions`) is the project and source those threads are listed under.
+#
 # The repo is the caller's: FACTORY.md's repo.github, found from the git toplevel.
 # Tunables: SCORECARD_REVIEWER (claude[bot]), SCORECARD_GH (gh binary; tests only).
 #
-# Exit codes: 0 printed; 2 usage or environment problem; 3 a GitHub read failed.
+# Exit codes: 0 printed; 2 usage or environment problem; 3 a GitHub or usage-service
+# read failed.
 
 set -uo pipefail
 
@@ -76,7 +95,7 @@ usage_re='usage limit reached|hit your (usage )?limit|limit will reset at|rate_l
 
 die() { local code=$1; shift; echo "scorecard: $*" >&2; exit "$code"; }
 
-since="" until="" threads="" sessions="" maps="" owner="" logs=0
+since="" until="" threads="" sessions="" maps="" owner="" logs=0 usage="" sessions_label=sessions
 while [ $# -gt 0 ]; do
   case $1 in
     --since) since=${2-}; shift 2 ;;
@@ -84,6 +103,8 @@ while [ $# -gt 0 ]; do
     --threads) threads=${2-}; shift 2 ;;
     --sessions) sessions=${2-}; shift 2 ;;
     --logs) logs=1; shift ;;
+    --usage) usage=${2-}; shift 2 ;;
+    --sessions-label) sessions_label=${2-}; shift 2 ;;
     --maps) maps=${2-}; shift 2 ;;
     --owner) owner=${2-}; shift 2 ;;
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -191,11 +212,77 @@ if [ "$logs" = 1 ] && [ -n "$review_workflow" ]; then
   done
 fi
 
+# Tokens from the session archive's usage service, every project and source.
+usage_stats=null
+if [ -n "$usage" ]; then
+  prices=${SCORECARD_PRICES:-$(dirname "${BASH_SOURCE[0]}")/scorecard-prices.json}
+  jq -e '.models | type == "object"' "$prices" >/dev/null 2>&1 || die 2 "no price table at '$prices'."
+  case $usage in
+    http://*|https://*)
+      from=$(date -u -d "$since" +%F)
+      to=$(date -u -d "$until - 1 second" +%F)
+      [ $(( ($(date -u -d "$to" +%s) - $(date -u -d "$from" +%s)) / 86400 )) -lt 35 ] ||
+        die 2 "--usage covers at most 35 days; split the window."
+      auth=()
+      [ -z "${ARCHIVE_USAGE_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $ARCHIVE_USAGE_TOKEN")
+      usage_raw=$(curl -sSf --max-time 120 "${auth[@]}" "${usage%/}/v1/usage?from=$from&to=$to") ||
+        die 3 "usage-service read failed: ${usage%/}/v1/usage?from=$from&to=$to"
+      ;;
+    *)
+      if [ -d "$usage" ]; then
+        usage_raw=$(find "$usage" -maxdepth 1 -type f -name '*.json' -print0 | sort -z | xargs -0 -r cat)
+      elif [ -f "$usage" ]; then
+        usage_raw=$(cat "$usage")
+      else
+        die 2 "--usage '$usage' is not a URL, file or directory."
+      fi
+      ;;
+  esac
+  usage_stats=$(jq -s --slurpfile p "$prices" --arg s "$since" --arg u "$until" '
+    $p[0] as $pr
+    | ([.[] | .summaries[]?] | unique_by([.source, .date, .host, .session])) as $sums
+    | [ $sums[] | . as $x | .rows[]
+        | ("\($x.date)T\(if .hour < 10 then "0" else "" end)\(.hour):00:00Z") as $t
+        | select($t >= $s and $t < $u)
+        | ($pr.models[.model] // null) as $m
+        | (.cache_creation_1h_input_tokens // 0) as $w1h
+        | {model, project: $x.project, source: $x.source, key: "\($x.source)/\($x.host)/\($x.session)",
+           input: .input_tokens, output: .output_tokens, cache_read: .cache_read_input_tokens,
+           cache_write: .cache_creation_input_tokens,
+           unpriced: (.cost_usd == null and $m == null),
+           cost: (if .cost_usd != null then (.cost_usd | tonumber)
+                  elif $m == null then 0
+                  else ((.input_tokens * $m.input + .output_tokens * $m.output
+                         + .cache_read_input_tokens * $m.cache_read
+                         + (.cache_creation_input_tokens - $w1h) * $m.cache_write_5m
+                         + $w1h * $m.cache_write_1h) / 1000000
+                        * (if .speed == "fast" then $pr.fast_multiplier else 1 end)
+                        + (.web_search_requests // 0) * $pr.web_search_per_request) end)} ] as $rows
+    | { sessions: ([$rows[].key] | unique | length),
+        # One row per model, project and source keeps the block small.
+        rows: ($rows | group_by([.model, .project, .source])
+               | map(.[0] + {input: (map(.input) | add), output: (map(.output) | add),
+                             cache_read: (map(.cache_read) | add), cache_write: (map(.cache_write) | add),
+                             cost: (map(.cost) | add)} | del(.key, .unpriced))),
+        unpriced_models: ([$rows[] | select(.unpriced) | .model] | unique),
+        invalid_summaries: ([.[] | .invalid[]?] | length),
+        # Cloud summaries name their session as cse_X; a saved session record is session_X.
+        remote_ids: ([$sums[] | .remote_session // empty | sub("^cse_"; "")] | unique) }' <<<"$usage_raw") ||
+    die 2 "--usage did not hold usage-service responses."
+fi
+
 # Tokens, cache use and limit events from saved session records, one file per session.
 # Only lines that are JSON are read, so a saved tool result with text around it parses.
 session_stats=null
 if [ -n "$sessions" ]; then
+  remote_ids=$(jq -r '.remote_ids[]?' <<<"$usage_stats")
   session_stats=$(find "$sessions" -maxdepth 1 -type f | sort | while IFS= read -r f; do
+      # A session the usage service already counts is left out: its id is in the file
+      # name or the get_session record (session_X), and in a summary as cse_X.
+      id=$( { basename "$f"; cat "$f"; } | grep -o 'session_[A-Za-z0-9]\+' | head -1 | sed 's/^session_//')
+      if [ -n "$id" ] && [ -n "$remote_ids" ] && grep -qxF "$id" <<<"$remote_ids"; then
+        echo '{"skip": true}'; continue
+      fi
       grep -h '^[[:space:]]*[{[]' "$f" | jq -c --arg f "$f" '{f: $f, d: .}'
     done | jq -s --arg s "$since" --arg u "$until" '
       def f($m): {input: ($m.inputTokens // 0), output: ($m.outputTokens // 0),
@@ -210,7 +297,9 @@ if [ -n "$sessions" ]; then
           else ((.ccr.data // .data // .) | if type == "array" then .[] else empty end
             | .created_at as $t | .result // empty | (.internal_anthropic_catchall // .)
             | select(.modelUsage != null) | {f: $f, t: $t, mu: .modelUsage}) end;
-      [ .[] | (.d.ccr.data // .d.data // .d) | if type == "array" then .[] else empty end
+      ([.[] | select(.skip == true)] | length) as $skipped
+      | map(select(.skip != true))
+      | [ .[] | (.d.ccr.data // .d.data // .d) | if type == "array" then .[] else empty end
         | select(.created_at >= $s and .created_at < $u) ] as $ev
       | [ .[] | recs ] as $recs
       | ([ $ev[] | .rate_limit_event // empty | (.internal_anthropic_catchall // .) as $r
@@ -235,7 +324,7 @@ if [ -n "$sessions" ]; then
                    cache_read: (map(.cache_read) | add // 0), cache_write: (map(.cache_write) | add // 0),
                    cost_usd_list: (map(.cost) | add // 0 | . * 100 | round / 100) };
       ($u | tot) as $t
-      | { sessions: ($per | length),
+      | { sessions: ($per | length), skipped: $skipped, rows: $u,
           tokens: ($t + {
             cache_hit_rate: (($t.input + $t.cache_read + $t.cache_write) as $all
                              | if $all == 0 then null else ($t.cache_read / $all * 1000 | round / 1000) end),
@@ -243,6 +332,37 @@ if [ -n "$sessions" ]; then
             sessions_started_before: ([$per[] | select(.unsplit)] | length),
             by_model: ($u | group_by(.model) | map({key: .[0].model, value: tot}) | from_entries) }),
           limit_hits: ([$rl[] | select((.status // "allowed") != "allowed")] | length) }')
+fi
+
+# One token block from both sources: the usage service's rows, then the saved sessions
+# it does not hold, listed under --sessions-label.
+token_stats=null
+if [ "$usage_stats" != null ] || [ "$session_stats" != null ]; then
+  # Through files: a week of usage rows can pass the argument-length limit.
+  printf '%s' "$usage_stats" > "$rows/usage-stats"
+  printf '%s' "$session_stats" > "$rows/session-stats"
+  token_stats=$(jq -n --slurpfile u "$rows/usage-stats" --slurpfile x "$rows/session-stats" --arg label "$sessions_label" '
+    $u[0] as $us | $x[0] as $ss |
+    def tot: { input: (map(.input) | add // 0), output: (map(.output) | add // 0),
+               cache_read: (map(.cache_read) | add // 0), cache_write: (map(.cache_write) | add // 0),
+               cost_usd_list: (map(.cost) | add // 0 | . * 100 | round / 100) };
+    def by($k): group_by(.[$k]) | map({key: .[0][$k], value: tot}) | from_entries;
+    (($us.sessions // 0) + ($ss.sessions // 0)) as $n
+    | if $n == 0 then null else
+      (($us.rows // []) + [($ss.rows // [])[] | . + {project: $label, source: $label}]) as $r
+      | ($r | tot) as $t
+      | $t + {
+          cache_hit_rate: (($t.input + $t.cache_read + $t.cache_write) as $all
+                           | if $all == 0 then null else ($t.cache_read / $all * 1000 | round / 1000) end),
+          peak_window_utilization: ($ss.tokens.peak_window_utilization // null),
+          sessions_started_before: ($ss.tokens.sessions_started_before // 0),
+          by_model: ($r | by("model")), by_project: ($r | by("project")), by_source: ($r | by("source")),
+          sessions: $n,
+          sources: [if $us != null then "usage-service" else empty end, if $ss != null then "sessions" else empty end],
+          sessions_in_usage: ($ss.skipped // 0),
+          unpriced_models: ($us.unpriced_models // []),
+          invalid_summaries: ($us.invalid_summaries // null) }
+      end')
 fi
 
 # Asks and usage hits from saved project threads.
@@ -301,7 +421,8 @@ if [ -n "$maps" ]; then
 fi
 
 jq --arg repo "$repo" --arg s "$since" --arg u "$until" --arg db "$default_branch" \
-   --argjson w "$wait_stats" --argjson t "$thread_stats" --argjson rh "$review_hits" --argjson ss "$session_stats" '
+   --argjson w "$wait_stats" --argjson t "$thread_stats" --argjson rh "$review_hits" --argjson ss "$session_stats" \
+   --argjson tk "$token_stats" '
   . as $prs
   | ($prs | map(select(.first_pass != null))) as $ran
   | ($prs | map(select(.rework_pushes != null))) as $rw
@@ -324,8 +445,7 @@ jq --arg repo "$repo" --arg s "$since" --arg u "$until" --arg db "$default_branc
                           else { total: (($t.usage_hits // 0) + ($rh // 0) + ($ss.limit_hits // 0)),
                                  threads: ($t.usage_hits // null), review_runs: $rh,
                                  sessions: ($ss.limit_hits // null) } end),
-      tokens: (if $ss == null or $ss.sessions == 0 then null
-               else $ss.tokens + {sessions: $ss.sessions} end),
+      tokens: $tk,
       waits_on_owner: $w
     },
     prs: $prs }' <<<"$prs"

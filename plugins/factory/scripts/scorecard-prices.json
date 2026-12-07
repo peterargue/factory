@@ -1,0 +1,14 @@
+{
+  "_note": "List prices in USD per million tokens, for usage-service rows that carry no cost_usd of their own (shippers never price tokens). Writes: 5-minute TTL at 1.25x input, 1-hour at 2x. Fast mode multiplies a model's prices by fast_multiplier. Haiku 5.5's price is for prompts up to 100K tokens. Checked 2026-12-07; change prices here, not in scorecard.sh.",
+  "fast_multiplier": 2,
+  "web_search_per_request": 0.01,
+  "models": {
+    "claude-opus-5-5":   {"input": 4,    "output": 20,   "cache_read": 0.2,  "cache_write_5m": 5,     "cache_write_1h": 8},
+    "claude-opus-5":     {"input": 5,    "output": 25,   "cache_read": 0.5,  "cache_write_5m": 6.25,  "cache_write_1h": 10},
+    "claude-opus-4-8":   {"input": 5,    "output": 25,   "cache_read": 0.5,  "cache_write_5m": 6.25,  "cache_write_1h": 10},
+    "claude-fable-5-2":  {"input": 8,    "output": 40,   "cache_read": 0.2,  "cache_write_5m": 10,    "cache_write_1h": 16},
+    "claude-sonnet-5-5": {"input": 2,    "output": 10,   "cache_read": 0.1,  "cache_write_5m": 2.5,   "cache_write_1h": 4},
+    "claude-sonnet-5":   {"input": 2,    "output": 10,   "cache_read": 0.2,  "cache_write_5m": 2.5,   "cache_write_1h": 4},
+    "claude-haiku-5-5":  {"input": 0.1,  "output": 0.5,  "cache_read": 0.01, "cache_write_5m": 0.125, "cache_write_1h": 0.2}
+  }
+}
