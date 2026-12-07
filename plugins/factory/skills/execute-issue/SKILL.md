@@ -135,7 +135,7 @@ not the Linear description, which is a pointer and a summary.
   - `design.md` — how: packages and migrations touched, authz impact, per-province variation, whether an MCP tool is needed alongside REST, and its **Decisions**.
   - `tasks.md` — the task breakdown you will actually work through.
   - Any delta specs under the change directory.
-- Useful CLI: `openspec list`, `openspec show <name>`, `openspec status`, `openspec validate --all`.
+- Useful CLI: `openspec list`, `openspec show <name>`, `openspec status`, `openspec validate --all`. If `openspec` is not on PATH, don't run it through `npx -y …@latest`: auto mode refuses unpinned downloaded code. The cloud setup (`templates/cloud-gate-setup.sh`) installs a pinned CLI; without it, say in the PR that validation did not run.
 - Read every **attached file** on the issue (`get_attachment`) — external source docs (vendor handoffs, board price lists, feed samples) are attached precisely so you can read them; don't go hunting elsewhere. Attached Linear **Documents** may still carry context worth reading, but the change docs win where they disagree.
 - **Follow the chain upstream:** for each `blockedBy` issue, `get_issue` it and read its **handoff outputs** — the answers a completed upstream issue documented for you (in its description, attached doc, or `list_comments`). This is where decisions like the auth interface, credential location, or raw data shapes are recorded.
 - Confirm the issue is actually ready: if a `blockedBy` issue isn't done, the change directory is missing, or required access/docs are missing, that's a surface-to-the-user moment before you start.
