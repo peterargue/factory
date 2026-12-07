@@ -1,0 +1,48 @@
+name: Release tag
+
+# Tags each plugin version once it reaches main: when a push to main carries a
+# plugin.json version with no v<version> tag yet, this creates that tag on the
+# pushed commit. Bumping the version in a PR is the release; nobody pushes tags
+# by hand. A version that is already tagged is left alone, so re-runs and pushes
+# that don't bump the version do nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - plugins/factory/.claude-plugin/plugin.json
+      # Also runs when this file changes, so merging it tags the current version.
+      - .github/workflows/release-tag.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the plugin version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Create the tag if it is missing
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version plugins/factory/.claude-plugin/plugin.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::plugin.json version '$version' is not X.Y.Z"; exit 1; }
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; nothing to do."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "factory plugin $version" "$SHA"
+          git push origin "refs/tags/$tag"
+          echo "Tagged $SHA as $tag."
