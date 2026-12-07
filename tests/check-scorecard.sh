@@ -163,7 +163,8 @@ check "dataset tokens"        '.rows[1] | [.sessions,.tokens_cache_read,.cache_h
 check "dataset waits"         '.rows[1] | [.parked_owner_hours,.parks_mid_build,.prep_questions,.idle_hours_all_parked]' '[60,2,3,24]'
 
 # The usage service covers every project. A saved response holds:
-#   cloud  portal, cse_s3 (so saved session s3 is left out), 1h and 5m cache writes and
+#   cloud  archived as portal, but cse_s3 is saved session s3, so it is listed under
+#          sessions and s3 itself is left out; 1h and 5m cache writes and
 #          a web search, priced from the table: 0.904
 #   ci     portal, carries its own cost_usd: 0.5
 #   mac    kb: an unpriced model (counted at $0), a fast-mode row (2x: 40), and a row
@@ -188,7 +189,7 @@ EOF
 check "all-project tokens"    '.metrics.tokens | [.sessions,.input,.output,.cache_read,.cache_write,.cost_usd_list]' '[6,1225,1002220,1002100,100105,42.91]'
 check "sources read"          '.metrics.tokens.sources'                   '["usage-service","sessions"]'
 check "no session twice"      '.metrics.tokens | [.sessions_in_usage, .sessions_started_before]' '[1,0]'
-check "cost by project"       '.metrics.tokens.by_project | map_values(.cost_usd_list)' '{"kb":40,"portal":1.4,"sessions":1.51}'
+check "cost by project"       '.metrics.tokens.by_project | map_values(.cost_usd_list)' '{"kb":40,"portal":0.5,"sessions":2.41}'
 check "tokens by source"      '.metrics.tokens.by_source | keys'          '["ci-review","cloud-claude-code","mac-claude-code","sessions"]'
 check "unpriced, invalid"     '.metrics.tokens | [.unpriced_models, .invalid_summaries]' '[["claude-mystery"],1]'
 cp "$tmp/out.json" "$tmp/week.json"
