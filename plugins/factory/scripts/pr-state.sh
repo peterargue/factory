@@ -41,7 +41,7 @@ labels=$(printf '%s' "$pr" | jq -r '[.labels[]?.name] | join(",")')
 out() { # <state> <since>
   local review marker m_sha m_out
   marker=$(api "repos/$slug/issues/$n/comments?per_page=100" --paginate \
-             --jq '.[].body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
+             --jq '.[] | select(.user.type? == "Bot") | .body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
            | grep -o '<!-- claude-review v1[^>]*' | tail -1)
   if [ -z "$marker" ]; then review=none
   else

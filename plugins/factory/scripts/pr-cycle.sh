@@ -246,7 +246,7 @@ checks_for() {
 # review_marker <n> — the last claude-review marker on the PR, or empty.
 review_marker() {
   api "repos/$repo_slug/issues/$1/comments?per_page=100" --paginate \
-    --jq '.[].body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
+    --jq '.[] | select(.user.type? == "Bot") | .body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
     | grep -o '<!-- claude-review v1[^>]*' | tail -1
 }
 

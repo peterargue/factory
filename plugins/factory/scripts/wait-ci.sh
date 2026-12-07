@@ -349,7 +349,7 @@ echo "wait-ci: all checks passed on PR #$pr (commit ${head_sha:0:8})."
 # summaries end with a trailing newline, so `tail -1` yields an empty string and
 # every PR would be reported unreviewed. Fail-closed, but wrong.
 marker=$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
-  --jq '.[].body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
+  --jq '.[] | select(.user.type? == "Bot") | .body | select(contains("<!-- claude-review v1"))' 2>/dev/null \
   | grep -o '<!-- claude-review v1[^>]*' | tail -1)
 
 # Advisory only: a review verdict never changes this script's exit code, which

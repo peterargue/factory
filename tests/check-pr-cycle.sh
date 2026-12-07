@@ -96,7 +96,7 @@ wfruns() { printf '{"workflow_runs":%s}' "$1" >"$fix/repos_acme_widget_actions_r
 echo '{"statuses":[]}' >"$fix/repos_acme_widget_commits_${sha}_status_per_page_100.json"
 echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Go"},{"context":"Claude review"}]}}]' \
   >"$fix/repos_acme_widget_rules_branches_main.json"
-review() { printf '[{"body":"summary\\n<!-- claude-review v1 outcome=%s sha=%s -->\\n"}]' "$1" "$sha" \
+review() { printf '[{"user":{"login":"claude[bot]","type":"Bot"},"body":"summary\\n<!-- claude-review v1 outcome=%s sha=%s -->\\n"}]' "$1" "$sha" \
   >"$fix/repos_acme_widget_issues_7_comments_per_page_100.json"; }
 
 # --- ready / gate ------------------------------------------------------------
@@ -226,7 +226,7 @@ runs '[{"id":8,"name":"Go","status":"completed","conclusion":"success","html_url
        {"id":9,"name":"Claude review","status":"completed","conclusion":"success","html_url":"u"}]'
 review findings
 expect "merge refuses unanswered findings" 5 "$(run merge 7)"
-printf '[{"body":"<!-- claude-review v1 outcome=clean sha=0000000000000000000000000000000000000000 -->"}]' \
+printf '[{"user":{"type":"Bot"},"body":"<!-- claude-review v1 outcome=clean sha=0000000000000000000000000000000000000000 -->"}]' \
   >"$fix/repos_acme_widget_issues_7_comments_per_page_100.json"
 expect "merge refuses a stale review" 5 "$(run merge 7)"
 review findings

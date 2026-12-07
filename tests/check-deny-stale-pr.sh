@@ -101,6 +101,16 @@ check "an unknown origin/main fails closed, with a queue" "gh pr create --base f
 git fetch -q origin
 git merge -q --no-edit origin/main && git push -q
 check "current review workflow, with a queue" "$create" allow
+# The branch edits the review workflow itself: a fix to the reviewer, not a stale copy.
+printf 'review: v2\nbranch: edit\n' >.github/workflows/claude-review.yml && git commit -qam "edit the reviewer" && git push -q
+check "a branch that edits the review workflow itself, with a queue" "$create" allow
+# ...but not once main has changed it again since: then the copy is stale as well
+# (main edits the other end of the file, so the two do not conflict).
+on_main .github/workflows/claude-review.yml "$(printf 'main: edit\nreview: v2')"
+git fetch -q origin
+check "an edited review workflow that main has since changed" "$create" deny "claude-review.yml"
+git merge -q --no-edit origin/main && git push -q
+check "...and allowed again once main is merged in" "$create" allow
 
 # --- not a factory repo -----------------------------------------------------------
 mv FACTORY.md "$work/FACTORY.away"

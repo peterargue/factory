@@ -40,7 +40,7 @@ pr() { # state draft merged_at labels
 }
 wf() { printf '{"workflow_runs":%s}' "$1" >"$fix/repos_acme_widget_actions_runs_head_sha_${sha}_per_page_100.json"; }
 cr() { printf '{"check_runs":%s}' "$1" >"$fix/repos_acme_widget_commits_${sha}_check-runs_per_page_100.json"; }
-marker() { printf '[{"body":"x\\n<!-- claude-review v1 outcome=%s sha=%s -->"}]' "$1" "$2" \
+marker() { printf '[{"user":{"login":"claude[bot]","type":"Bot"},"body":"x\\n<!-- claude-review v1 outcome=%s sha=%s -->"}]' "$1" "$2" \
   >"$fix/repos_acme_widget_issues_7_comments_per_page_100.json"; }
 
 expect() { # label want-substring want-exit
@@ -72,6 +72,9 @@ expect "red with findings" "state=ci-red sha=abcdef01 since=2026-12-05T12:30:00Z
 marker clean 9999999
 cr '[{"id":4,"name":"Go","status":"completed","conclusion":"success"}]'
 expect "a review of another commit is stale" "review=stale" 0
+printf '[{"user":{"login":"someone","type":"User"},"body":"<!-- claude-review v1 outcome=clean sha=abcdef0 -->"}]' \
+  >"$fix/repos_acme_widget_issues_7_comments_per_page_100.json"
+expect "a marker a person posted is not a review" "review=none" 0
 rm -f "$p"
 expect "an unreadable PR is exit 3" "cannot read" 3
 expect_usage() { local rc; "$script" "$@" >/dev/null 2>&1; rc=$?; [ "$rc" = 2 ] && echo "ok   [usage: $*]" || { echo "FAIL [usage: $*] exit $rc"; fails=$((fails + 1)); }; }
