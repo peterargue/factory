@@ -76,7 +76,9 @@
 # environment does not ship transcripts). A saved session whose id is also a usage
 # summary's remote_session (session_X and cse_X) is left out, so nothing counts twice;
 # `tokens.sessions_in_usage` says how many were. --sessions-label NAME (default
-# `sessions`) is the project and source those threads are listed under.
+# `sessions`) is the project and source those threads are listed under, and the project of
+# any usage summary for one of them: the archive names a session after the repo it worked
+# in, which a claude.ai project does not map to.
 #
 # The repo is the caller's: FACTORY.md's repo.github, found from the git toplevel.
 # Tunables: SCORECARD_REVIEWER (claude[bot]), SCORECARD_GH (gh binary; tests only).
@@ -238,9 +240,21 @@ if [ -n "$usage" ]; then
       fi
       ;;
   esac
-  usage_stats=$(jq -s --slurpfile p "$prices" --arg s "$since" --arg u "$until" '
+  # The archive names a session after the repo it worked in. A summary of one of the saved
+  # sessions (--sessions) is this project's, so it is listed under --sessions-label instead.
+  own_ids=""
+  if [ -n "$sessions" ]; then
+    own_ids=$(find "$sessions" -maxdepth 1 -type f | sort | while IFS= read -r f; do
+      { basename "$f"; cat "$f"; } | grep -o 'session_[A-Za-z0-9]\+' | head -1 | sed 's/^session_//'
+    done)
+  fi
+  usage_stats=$(jq -s --slurpfile p "$prices" --arg s "$since" --arg u "$until" \
+      --arg own "$own_ids" --arg label "$sessions_label" '
     $p[0] as $pr
-    | ([.[] | .summaries[]?] | unique_by([.source, .date, .host, .session])) as $sums
+    | ($own | split("\n") | map(select(length > 0))) as $own
+    | ([.[] | .summaries[]?] | unique_by([.source, .date, .host, .session])
+       | map(if ((.remote_session // "") | sub("^cse_"; "")) as $r | $r != "" and ($own | index($r)) != null
+             then .project = $label else . end)) as $sums
     | [ $sums[] | . as $x | .rows[]
         | ("\($x.date)T\(if .hour < 10 then "0" else "" end)\(.hour):00:00Z") as $t
         | select($t >= $s and $t < $u)
