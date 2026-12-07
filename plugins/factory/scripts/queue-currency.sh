@@ -5,8 +5,10 @@
 #
 #   1. It conflicts with origin/<base> (`git merge-tree --write-tree` exits 1). The
 #      queue would only dequeue it after a wasted batch run.
-#   2. Its review workflow differs from origin/<default>'s. The review action
-#      refuses to run then, so the PR would never be reviewed.
+#   2. Its review workflow differs from origin/<default>'s because <default> changed
+#      it since the branch left. The review action refuses to run then, so the PR
+#      would never be reviewed. A branch that edits the file itself, on an unchanged
+#      <default> copy, is let through: that PR is a person's to merge either way.
 #
 #   queue-currency.sh <worktree> <head-rev> <head-label> <base> <default-branch> <review-workflow-path|none>
 #
@@ -49,6 +51,14 @@ case $rc in
   1) ;;
   *) echo "cannot compare $wf between $label and origin/$main (git diff exited $rc)."; exit 2 ;;
 esac
+
+# A deliberate edit is not a stale copy: when origin/<default>'s file is unchanged
+# since this branch left it, the difference is this branch's own change. The review
+# refuses to run on such a PR whatever we do, so it is never reviewed automatically
+# and `pr-cycle.sh merge` refuses it; a person merges it. Refusing it here as well
+# would leave no way to open a fix to the review workflow at all.
+fork=$(git -C "$dir" merge-base "$head" "$main_rev" 2>/dev/null) \
+  && git -C "$dir" diff --quiet "$fork" "$main_rev" -- "$wf" 2>/dev/null && exit 0
 
 if [ "$base" = "$main" ]; then
   echo "$label's $wf differs from origin/$main's, and the review does not run on a PR whose review workflow is out of date. Merge $main:
