@@ -284,8 +284,16 @@ git fetch origin && git switch -c spec/<change-name> origin/main
 git add openspec/changes/<change-name>
 git commit -m "docs(openspec): add <change-name> (ref TAI-<parent>)"
 git push -u origin spec/<change-name>
-gh pr create --base main --title "docs(openspec): <feature>" --body-file <path>
+"${CLAUDE_PLUGIN_ROOT}/scripts/pr-cycle.sh" open --title "docs(openspec): <feature>" --body-file <path>
 ```
+
+**It stays a draft while the user's questions are open.** A draft runs no CI and no review,
+and the user reads a draft's diff just as well. Every push to a ready spec PR bills a CI run
+and a review: in two weeks of 2026-11-30 and 2026-12-07, seven spec PRs (#1446, #1454,
+#1428, #1499, #1458, #1426, #1630) took 4 to 13 pushes each after ready, one per round of
+answers. Mark it ready once, with `pr-cycle.sh gate` then `pr-cycle.sh ready <n>`, when the
+user has answered every open question and the last revision is pushed, and say so when you
+hand it over for merging.
 
 **Keep the issue keys out of the branch name and title**, and name them in the body only
 as `ref TAI-<key>`. This PR builds none of the issues, so it should not be linked as
@@ -304,7 +312,7 @@ guessing.
 
 - **Feedback on the design** → fold in with `/opsx:update`, re-validate, re-audit if
   substantial, update any issue whose body or acceptance criteria it changes, push, wait
-  again.
+  again. If it was already marked ready, `pr-cycle.sh unready <n>` before the push.
 - **Feedback on the decomposition** → revise the split in `tasks.md`'s groups, the PR body
   and the issues to match: edit, add, or cancel sub-issues and fix their `blockedBy`.
 - **"Don't build this"** → confirm, then close the PR, leave the branch unmerged and
