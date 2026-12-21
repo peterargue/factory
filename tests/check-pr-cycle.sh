@@ -286,6 +286,44 @@ ok_if "...labels without running one" bash -c 'grep -q "labels\[\]=queue" "$1" &
 echo 'STUBFAIL:HTTP 403: Resource not accessible' >"$fix/POST-repos_acme_widget_issues_7_labels.json"
 expect "a label that cannot be added is not a queued PR" 3 "$(run merge 7)"
 rm "$fix/POST-repos_acme_widget_issues_7_labels.json"
+# A PR the queue dropped (a flake) comes back only through Mergify's API: the label
+# alone does nothing for the same head. The stub curl answers from curl-code/-body.
+cat >"$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+out=''
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift 2 ;; -w|-X) shift 2 ;; -H) echo "header $2" >>"$FIXDIR/curl-calls"; shift 2 ;;
+    -*) shift ;; *) echo "url $1" >>"$FIXDIR/curl-calls"; shift ;; esac
+done
+[ -e "$FIXDIR/curl-down" ] && { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+cat "$FIXDIR/curl-body" >"$out" 2>/dev/null
+cat "$FIXDIR/curl-code"
+CURL
+chmod +x "$work/bin/curl"
+export PR_CYCLE_CURL="$work/bin/curl"
+dq_run=$(jq -n '{id:90,name:"Mergify Merge Queue",app:{slug:"mergify"},status:"completed",conclusion:"failure",
+  started_at:"2020-01-01T00:00:00Z",html_url:"m",output:{title:"The batch failed its checks",summary:""}}')
+green_runs='{"id":8,"name":"Go","status":"completed","conclusion":"success","html_url":"u"},{"id":9,"name":"Claude review","status":"completed","conclusion":"success","html_url":"u"}'
+runs "[$green_runs,$dq_run]"
+echo 202 >"$fix/curl-code"; echo '{}' >"$fix/curl-body"; : >"$fix/curl-calls"; : >"$fix/calls"
+expect "merge on a dropped PR requeues it" 0 "$(run merge 7)"
+ok_if "...through Mergify's queue endpoint" grep -qx "url https://api.mergify.com/v1/repos/acme/widget/merge-queue/pull/7/queue" "$fix/curl-calls"
+ok_if "...without a key of its own (the network secret adds it)" grep -q "header Authorization: Bearer added-by-network-secret" "$fix/curl-calls"
+ok_if "...and still labels it" called "labels\[\]=queue"
+ok_if "...and says so" grep -q "asked Mergify to requeue #7" "$work/out"
+echo 400 >"$fix/curl-code"; echo '{"error_code":"PULL_REQUEST_ALREADY_QUEUED"}' >"$fix/curl-body"
+expect "a requeue of a PR already back in the queue is fine" 0 "$(run merge 7)"
+echo 403 >"$fix/curl-code"; echo '{"error_code":"APPLICATION_KEY_REFUSED"}' >"$fix/curl-body"
+expect "a refused requeue asks the user" 6 "$(run merge 7)"
+ok_if "...naming the key it needs" grep -q "application key (Merge Queue read & write)" "$work/out"
+ok_if "...and never claims it queued" sh -c "! grep -q 'queued #7' '$work/out'"
+touch "$fix/curl-down"
+expect "an unreachable Mergify API asks the user" 6 "$(run merge 7)"
+rm "$fix/curl-down"
+runs "[$green_runs]"
+: >"$fix/curl-calls"
+expect "merge on a PR the queue never dropped" 0 "$(run merge 7)"
+ok_if "...never calls Mergify's API" test ! -s "$fix/curl-calls"
 review findings
 expect "the queue keeps merge's review check" 5 "$(run merge 7)"
 review clean

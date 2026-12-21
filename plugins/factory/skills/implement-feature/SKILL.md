@@ -518,7 +518,8 @@ Merge only after CI is green **and** you've read and dispositioned the review:
 exit `0`) after running the repo's pre-queue check; it has not landed. Merge without
 `--delete-branch` (ignored: the repo deletes the branch on landing) and keep the worktree.
 Run `pr-cycle.sh status <n>` on each PR event: `7` queued, `1` `dequeued: <reason>` or
-`merged-stale` (a fix round, as for red CI), `8` with `merged:` landed. Only on `merged`:
+`merged-stale` (a fix round, as for red CI; a dequeue that is not this PR's fault, such as a
+flaky test, needs no push: `merge` again requeues the same head), `8` with `merged:` landed. Only on `merged`:
 remove the worktree, record the handoff outputs, move the issue to its done state and start
 the issue that waited on it.
 
