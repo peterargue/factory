@@ -256,8 +256,10 @@ checks_for() {
   if queue_on; then
     runs=$(printf '%s' "$runs" | jq -c --arg a "$queue_app" '.check_runs |= map(select(.app.slug != $a))') || return 1
   fi
-  jq -n --argjson r "$runs" --argjson s "$statuses" \
-    "(\$r | $runs_filter) + (\$s | $status_filter)" 2>/dev/null
+  # On stdin, not --argjson: Linux caps one argument at 128 KB, and a commit with
+  # about 40 check runs is past that.
+  printf '%s\n%s\n' "$runs" "$statuses" \
+    | jq -s "(.[0] | $runs_filter) + (.[1] | $status_filter)" 2>/dev/null
 }
 
 # review_marker <n> — the last claude-review marker on the PR, or empty.
@@ -728,8 +730,9 @@ cmd_merge() {
     --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]' 2>/dev/null) \
     || die 3 "cannot read the rules for $base."
   checks=$(checks_for "$sha") || die 3 "cannot read checks for ${sha:0:8}."
-  missing=$(jq -rn --argjson req "$required" --argjson c "$checks" \
-    '$req - [$c[] | select(.bucket == "pass" or .bucket == "skipping") | .name] | join(", ")')
+  missing=$(printf '%s\n%s\n' "$required" "$checks" \
+    | jq -rs '.[0] - [.[1][] | select(.bucket == "pass" or .bucket == "skipping") | .name] | join(", ")') \
+    || die 3 "cannot compare the checks for ${sha:0:8} with the required ones."
   [ -z "$missing" ] || die 5 "required checks not green on ${sha:0:8}: $missing. Run: pr-cycle.sh status $n"
 
   verdict_rc=0
