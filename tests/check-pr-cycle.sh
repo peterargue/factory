@@ -136,6 +136,13 @@ runs '[{"id":1,"name":"Go","status":"completed","conclusion":"failure","html_url
        {"id":3,"name":"Claude review","status":"completed","conclusion":"success","html_url":"u"}]'
 review clean
 expect "a passing re-run supersedes the failed run" 0 "$(run wait 7)"
+# Linux caps one argument at 128 KB, so the checks must never travel as one.
+big="$fix/repos_acme_widget_commits_${sha}_check-runs_per_page_100.json"
+cp "$big" "$work/small.json"
+head -c 200000 /dev/zero | tr '\0' x >"$work/pad"
+jq --rawfile pad "$work/pad" '.check_runs[0].output = {text: $pad}' "$work/small.json" >"$big"
+expect "a check-runs answer over 128 KB is still read" 0 "$(run wait 7)"
+cp "$work/small.json" "$big"
 fail_run() { runs "[{\"id\":$1,\"name\":\"Go\",\"status\":\"completed\",\"conclusion\":\"failure\",\"html_url\":\"run/$1\"}]"; }
 fail_run 4
 expect "first CI failure: fix round allowed" 1 "$(run wait 7)"
