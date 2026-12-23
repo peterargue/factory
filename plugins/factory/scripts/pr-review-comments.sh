@@ -160,8 +160,11 @@ query($owner:String!,$name:String!,$pr:Int!){
     echo "  Without resolution state, 'what is still open' is unknown." >&2
     exit 1
   }
-  threads=$(jq -n --argjson t "$ccr" --argjson inline "$inline" '
-    ($inline | map({key: (.id | tostring), value: (.user.login // "?")}) | from_entries) as $who
+  # On stdin, not --argjson: Linux caps one argument at 128 KB, and a few dozen
+  # inline comments with their diff hunks are past that.
+  threads=$(printf '%s\n%s\n' "$ccr" "$inline" | jq -s '
+    .[0] as $t | .[1] as $inline
+    | ($inline | map({key: (.id | tostring), value: (.user.login // "?")}) | from_entries) as $who
     | $t | map({
         id: ("comment " + (.comment_ids[0] | tostring)),
         isResolved: .resolved, isOutdated: .outdated, viewerCanResolve: true,
