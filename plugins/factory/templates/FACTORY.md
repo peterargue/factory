@@ -28,7 +28,7 @@ repo:
   default_branch: main
   instructions: CLAUDE.md        # how we build; read before any work
   product_context: <path>        # what we build, and the invariants
-  owner: <name>                  # who approves plan grants and merges spec PRs
+  owner: <name>                  # who approves plan grants and spec PRs
   ai_attribution: allow          # `deny` turns on the plugin's attribution hook
 
 tracker:

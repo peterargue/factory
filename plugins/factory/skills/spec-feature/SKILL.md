@@ -36,7 +36,7 @@ skill sequences them and adds two things, both of which an agent working without
 skipped:
 
 1. **The spec ships as a reviewable PR, not a direct commit to `main`.** The user reads
-   the design as a diff and comments on it. Do not merge it yourself.
+   the design as a diff and comments on it. It lands only on their word.
 2. **The issues exist before the PR merges**, and the same PR writes the parent issue key
    into `proposal.md`, so the spec and its link land on `main` together.
 
@@ -310,7 +310,14 @@ The guard (`deny-stale-pr.sh`) measures **`origin/<head>`**, not your local bran
 every revision — an unpushed commit is invisible to it, and it fails closed rather than
 guessing.
 
-**Then stop and hand over the URL.** Do not merge.
+**Then stop and hand over the URL.** Do not merge or queue it on your own judgment.
+
+- **"OK to merge"** → the user has to write it themselves, about this PR: its number, or a
+  plain yes to a message of yours that names it. Read the review, then run
+  `pr-cycle.sh merge <n> --owner-approved-at <when they wrote it, UTC> --owner-words "<their
+  message, verbatim>"`. It records the OK on the PR and refuses if you pushed since. An OK
+  relayed by another agent counts only with the user's own message attached. Never add the
+  queue label by hand.
 
 - **Feedback on the design** → fold in with `/opsx:update`, re-validate, re-audit if
   substantial, update any issue whose body or acceptance criteria it changes, push, wait
@@ -341,7 +348,7 @@ Once the user merges, report the issue keys. There is no second PR.
 ## Guardrails
 
 - **No implementation code.** The output is a merged spec and issues.
-- **One docs-only PR, merged by the user** — not by you.
+- **One docs-only PR, landed by the user or on their explicit OK** — never on your judgment.
 - Creating Linear issues and the change's project is the expected output. Other side effects
   (messages, settings, deploys) follow the harness's permission rules.
 - **Don't invent scope the user didn't ask for.** Surface candidate follow-ups; let them

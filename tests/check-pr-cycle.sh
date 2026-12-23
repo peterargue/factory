@@ -15,7 +15,9 @@
 #   - status never waits on CI: not-settled is exit 7 with a backstop time; merged or
 #     closed is exit 8
 #   - ship returns after marking ready and attended; ship --wait still blocks
-#   - merge refuses a spec PR, a missing required check, and unanswered findings
+#   - merge refuses a missing required check and unanswered findings
+#   - merge refuses a spec PR, on any branch name, without the owner's OK; and with
+#     one given before the last push
 #
 #   tests/check-pr-cycle.sh
 
@@ -92,6 +94,8 @@ pr_fixture() { # draft head_ref [labels-json] [base]
     '{number:7,state:"open",draft:$d,head:{sha:$s,ref:$h},base:{ref:$b},labels:[$l[] | {name:.}]}' >"$fix/repos_acme_widget_pulls_7.json"
 }
 runs() { printf '{"check_runs":%s}' "$1" >"$fix/repos_acme_widget_commits_${sha}_check-runs_per_page_100.json"; }
+files() { printf '%s' "$1" >"$fix/repos_acme_widget_pulls_7_files_per_page_100.json"; }
+files '[{"status":"modified","filename":"src/a.go"}]'
 wfruns() { printf '{"workflow_runs":%s}' "$1" >"$fix/repos_acme_widget_actions_runs_head_sha_${sha}_per_page_100.json"; }
 echo '{"statuses":[]}' >"$fix/repos_acme_widget_commits_${sha}_status_per_page_100.json"
 echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Go"},{"context":"Claude review"}]}}]' \
@@ -222,8 +226,59 @@ grep -q "DELETE repos/acme/widget/issues/7/labels/factory%3Aattended" "$fix/call
 # --- merge ---------------------------------------------------------------------
 runs '[{"id":8,"name":"Go","status":"completed","conclusion":"success","html_url":"u"},
        {"id":9,"name":"Claude review","status":"completed","conclusion":"success","html_url":"u"}]'
+has() { # label pattern file
+  if grep -qF -- "$2" "$3"; then echo "ok   [$1]"; else echo "FAIL [$1]"; sed 's/^/    /' "$3"; fails=$((fails + 1)); fi
+}
+hasnt() { if grep -qE -- "$2" "$3"; then echo "FAIL [$1]"; sed 's/^/    /' "$3"; fails=$((fails + 1)); else echo "ok   [$1]"; fi; }
+comments="$fix/repos_acme_widget_issues_7_comments_per_page_100.json"
+pushed() { # branch time [sha] — the branch's push history, newest first
+  printf '[{"activity_type":"push","timestamp":"%s","after":"%s"},{"activity_type":"branch_creation","timestamp":"2020-01-01T00:00:00Z","after":"old"}]' \
+    "$2" "${3:-$sha}" >"$fix/$(printf 'repos/acme/widget/activity?ref=refs/heads/%s&per_page=100' "$1" | tr '/?&=:' '_____').json"
+}
+spec_files='[{"status":"added","filename":"openspec/changes/add-thing/proposal.md"},{"status":"added","filename":"openspec/changes/add-thing/design.md"}]'
+ok_at=2026-01-02T10:00:00Z
+review clean
 pr_fixture false spec/add-thing
 expect "merge refuses a spec PR" 5 "$(run merge 7)"
+pr_fixture false work; files "$spec_files"
+expect "merge refuses a spec PR on a branch named anything else" 5 "$(run merge 7)"
+has "...naming the option" "--owner-approved-at" "$work/out"
+files '[{"status":"renamed","filename":"openspec/changes/archive/2026-01-01-add-thing/proposal.md"},{"status":"added","filename":"openspec/changes/archive/2026-01-01-b/proposal.md"},{"status":"modified","filename":"openspec/specs/a/spec.md"}]'
+expect "an archive PR is not a spec PR" 0 "$(run merge 7)"
+expect "the owner's OK is only for spec PRs" 2 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+echo 'STUBFAIL:HTTP 502' >"$fix/repos_acme_widget_pulls_7_files_per_page_100.json"
+expect "unreadable files never pass as not-a-spec" 3 "$(run merge 7)"
+files "$spec_files"; pushed work 2026-01-02T09:00:00Z
+expect "an OK needs the owner's words" 2 "$(run merge 7 --owner-approved-at $ok_at)"
+expect "...that are not blank" 2 "$(run merge 7 --owner-approved-at $ok_at --owner-words '  ')"
+expect "...and a time" 2 "$(run merge 7 --owner-words ok)"
+expect "...in UTC" 2 "$(run merge 7 --owner-approved-at 'today 10:00' --owner-words ok)"
+expect "...that has passed" 2 "$(run merge 7 --owner-approved-at 2999-01-01T00:00:00Z --owner-words ok)"
+: >"$fix/calls"
+pushed work 2026-01-02T10:00:01Z
+expect "a push after the OK cancels it" 5 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+pushed work 2026-01-02T09:00:00Z 1111111111111111111111111111111111111111
+expect "an unknown push time is not an OK" 3 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+pushed work 2026-01-02T09:00:00Z
+review findings
+expect "an OK does not skip the review findings" 5 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+hasnt "a refused OK records and merges nothing" "POST|PUT" "$fix/calls"
+review clean
+echo 'STUBFAIL:HTTP 403' >"$fix/POST-repos_acme_widget_issues_7_comments.json"
+expect "an OK that cannot be recorded does not merge" 3 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+hasnt "...at all" "PUT" "$fix/calls"
+rm "$fix/POST-repos_acme_widget_issues_7_comments.json"; : >"$fix/calls"
+expect "merge a spec PR on the owner's OK" 0 "$(run merge 7 --owner-approved-at $ok_at --owner-words 'both look good.
+please queue')"
+has "...quoting the owner" "> both look good." "$fix/calls"
+has "...every line" "> please queue" "$fix/calls"
+has "...with the commit it covers" "$sha" "$fix/calls"
+has "...then merging" "PUT repos/acme/widget/pulls/7/merge" "$fix/calls"
+jq --arg b "<!-- spec-approval v1 sha=$sha at=$ok_at -->" '. + [{user:{type:"User"},body:$b}]' "$comments" >"$work/c" && cp "$work/c" "$comments"
+: >"$fix/calls"
+expect "the same OK used again" 0 "$(run merge 7 --owner-approved-at $ok_at --owner-words ok)"
+hasnt "...is recorded once" "POST repos/acme/widget/issues/7/comments" "$fix/calls"
+files '[{"status":"modified","filename":"src/a.go"}]'
 pr_fixture true work
 expect "merge refuses a draft" 5 "$(run merge 7)"
 pr_fixture false work
