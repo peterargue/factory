@@ -36,6 +36,8 @@ tracker:
   team_key: <KEY>                # issues are <KEY>-<n>
   branch_from: gitBranchName     # how a work branch is named so the PR auto-links
   done_on_merge: false           # does a merged PR close its issue?
+  in_review: owner               # owner: In Review = complete, waiting on the owner's review
+  production_checks: separate    # separate: a check on the first real run or use is its own issue
   catch_all_project: <name>      # where work with no feature home goes
 
 specs:

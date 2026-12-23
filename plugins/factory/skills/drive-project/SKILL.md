@@ -94,7 +94,7 @@ work in flight never waits behind new work.
 | 5 | A **high**-risk PR is ready the same way and has no validation request | Label it `factory:validate` and post the validation packet (below) once | — |
 | 6 | A high-risk PR has the owner's approval | Merge it | `pr-cycle.sh merge` |
 | 7 | Merged work has production steps | Inside an approved rollout class: run it. Outside: ask once, with the plan | `run-rollout` |
-| 8 | A merged issue is done (criteria met, rollout done) | Move it to Done, tick the map | — |
+| 8 | A merged issue is done (criteria met, rollout done) | File what still needs a check in production as one `Check: …` issue, move the merged issue to Done, tick the map | — |
 | 9 | Open PRs are below `projects.max_open_prs` and a `factory:queued` issue is next in map order | Build the next unit (below) | `execute-issue` / `implement-feature` |
 | 10 | The next part is `spec` and was agreed at shaping | Write the spec from what was agreed | `spec-feature` |
 | 11 | A part just finished, two or more `## Proposed` entries wait, or the next part needs a decision | Ask for a re-shaping session, in the digest | `shape-project` (with the owner) |

@@ -703,8 +703,11 @@ head); everything below waits for that too.
 **Then sync and archive:** `/opsx:sync` and `/opsx:archive` on a branch off the new
 `main`, as a docs-only PR you merge once green. Never before the umbrella merge: syncing
 early leaves `openspec/specs/` asserting code is on `main` when it isn't. Move the parent
-issue to Done only when the archive has merged and no rollout steps remain; a rollout
-(tasks that touch production) runs through the `run-rollout` skill first.
+issue to Done when the archive has merged and no rollout steps remain; a rollout
+(tasks that touch production) runs through the `run-rollout` skill first. Checks that need
+real use or a later date go in one separate `Check: …` issue in the same milestone, and the
+archive moves there with them when it has to wait; then close the parent. If a check
+fails, reopen the issue that built that part.
 
 Report the merged PR, the deploy, what landed per issue, assumptions, anything open, and
 acceptance-criteria status with evidence.

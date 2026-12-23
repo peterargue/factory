@@ -146,7 +146,9 @@ command.
   summary.
 - Report to the user in one message: what ran, the numbers, anything left for a person.
 - Then sync and archive the change (see `execute-issue` step 8), and move the Linear issue
-  to Done only when nothing in it is left.
+  to Done. A check that still needs real use or a later date becomes its own `Check: …`
+  issue first (one per change, same milestone), and the archive moves there with it if it
+  has to wait. A failed check reopens the original issue.
 
 ## Red flags
 

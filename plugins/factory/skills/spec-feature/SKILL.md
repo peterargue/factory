@@ -293,7 +293,9 @@ and a review: in two weeks of 2026-11-30 and 2026-12-07, seven spec PRs (#1446, 
 #1428, #1499, #1458, #1426, #1630) took 4 to 13 pushes each after ready, one per round of
 answers. Mark it ready once, with `pr-cycle.sh gate` then `pr-cycle.sh ready <n>`, when the
 user has answered every open question and the last revision is pushed, and say so when you
-hand it over for merging.
+hand it over for merging. Move the parent issue to **In Review** at that point, since the
+spec now waits on the user's review; it goes back to Todo, or In Progress if the build
+starts at once, when the PR merges.
 
 **Keep the issue keys out of the branch name and title**, and name them in the body only
 as `ref TAI-<key>`. This PR builds none of the issues, so it should not be linked as

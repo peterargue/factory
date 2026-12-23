@@ -95,7 +95,9 @@ decomposed set that is the **parent's** key — one change maps to many issues, 
 
 Keep the key out of that PR's branch name and title, and mention it in the body only as
 `ref TAI-xx`: the spec PR builds nothing, so it should not be linked as the issue's
-implementation (see `CLAUDE.md`). If the change's PR is closed unmerged, cancel the issue.
+implementation (see `CLAUDE.md`). While that PR is ready and waits on the user to merge it,
+the issue is **In Review**; once merged, Todo. If the change's PR is closed unmerged, cancel
+the issue.
 
 ## Create the issue(s)
 
