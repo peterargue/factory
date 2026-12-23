@@ -113,7 +113,7 @@ gave it, then act on its outcome:
 | Outcome | Means | Do |
 |---|---|---|
 | `pass` | Every criterion PASS | Paste the report into the PR body and mark ready |
-| `blocked` | No FAIL, at least one BLOCKED | Read each reason. **production** and **external** criteria go in the PR body as open items for the dry run or the first real run, and keep the issue In Progress after merge until someone checks them. **stack** means the verifier could not start the app: fix that and re-verify. **ambiguous** means the criterion cannot be tested as written: surface it to Peter, since a criterion change is a scope change; do not reword it yourself. **human** means it needs a person's judgment: list it for Peter. Mark ready only when every BLOCKED reason is production, external or human |
+| `blocked` | No FAIL, at least one BLOCKED | Read each reason. **production** and **external** criteria go in the PR body as open items for the dry run or the first real run. The rollout checks what it can; what still waits after it goes in one separate `Check: …` issue, so the work issue can close (see `execute-issue`). **stack** means the verifier could not start the app: fix that and re-verify. **ambiguous** means the criterion cannot be tested as written: surface it to Peter, since a criterion change is a scope change; do not reword it yourself. **human** means it needs a person's judgment: list it for Peter. Mark ready only when every BLOCKED reason is production, external or human |
 | `fail` | At least one FAIL | Do not mark ready. Fix it in the build, re-run the gate, then dispatch a **new** verifier on the new head |
 
 **Two failing rounds, then stop.** If the second fresh verifier still reports a FAIL,

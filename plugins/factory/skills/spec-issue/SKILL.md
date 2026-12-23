@@ -95,7 +95,9 @@ decomposed set that is the **parent's** key — one change maps to many issues, 
 
 Keep the key out of that PR's branch name and title, and mention it in the body only as
 `ref TAI-xx`: the spec PR builds nothing, so it should not be linked as the issue's
-implementation (see `CLAUDE.md`). If the change's PR is closed unmerged, cancel the issue.
+implementation (see `CLAUDE.md`). While that PR is ready and waits on the user to merge it,
+the issue is **In Review**; once merged, Ready. If the change's PR is closed unmerged, cancel
+the issue.
 
 ## Create the issue(s)
 
@@ -104,7 +106,7 @@ resolve it — most belong in the change docs, so fold the answer in with `/opsx
 rather than only into the issue.
 
 Then use the Linear MCP (`save_issue`). Defaults (see Config): **the change's own
-project, state Todo, unassigned, one type label, a priority.**
+project, state Ready, unassigned, one type label, a priority.**
 
 The body **must open with the literal line `OpenSpec change: <name>`** — that exact
 form is what `execute-issue` reads to find the change, so don't reword it into a
@@ -261,7 +263,7 @@ Current defaults (adjust per repo / confirm if unsure):
   it if it exists. Work with no change and no feature home goes in `Maintenance`.
 - **Labels:** exactly one type label: `Feature`, `Bug` or `Tech debt`.
 - **Priority:** always set one (1 Urgent to 4 Low).
-- **State:** Todo · **Assignee:** unassigned
+- **State:** Ready · **Assignee:** unassigned
 - **GitHub:** repo connected, so a branch name containing the issue token (e.g. `tai-12`)
   auto-links PRs and drives state transitions.
 
