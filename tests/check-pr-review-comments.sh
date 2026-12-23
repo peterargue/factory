@@ -70,6 +70,15 @@ check "the open thread is counted" "1 of 2 review thread(s) UNRESOLVED, 1 of tho
 check "the open thread names its author" "a.sh:3  [claude[bot]]  NO REPLY"
 check "the open thread names the comment that resolves it" "thread: comment 11"
 
+# Linux caps one argument at 128 KB, so the inline comments must never travel as one.
+inline="$fix/${p}_pulls_7_comments.json"
+cp "$inline" "$work/small.json"
+head -c 200000 /dev/zero | tr '\0' x >"$work/pad"
+jq --rawfile pad "$work/pad" '.[0].diff_hunk = $pad' "$work/small.json" >"$inline"
+"$script" 7 >"$work/out" 2>&1
+check "inline comments over 128 KB are still read" "a.sh:3  [claude[bot]]  NO REPLY"
+cp "$work/small.json" "$inline"
+
 rm "$fix/${p}_pulls_7_ccr_review_threads.json"
 "$script" 7 >"$work/out" 2>&1; code=$?
 if [ "$code" -ne 0 ] && ! grep -q "every thread is resolved" "$work/out"; then
