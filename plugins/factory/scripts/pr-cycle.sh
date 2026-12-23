@@ -16,6 +16,16 @@
 #   pr-cycle.sh unqueue <n>                            out of the merge queue only; run it before any push to a queued PR
 #   pr-cycle.sh merge <n> [--dispositioned] [--delete-branch]
 #                                                      merge (or queue) once required checks are green and reviewed
+#   pr-cycle.sh merge <n> --owner-approved-at <UTC time> --owner-words "<message>"
+#                                                      the same for a spec PR, on the owner's explicit OK
+#
+# SPEC PRS. A spec PR (on specs.spec_branch, or on any branch when it adds an
+# OpenSpec change and touches nothing outside openspec/) lands only on the owner's
+# word. `merge` refuses one unless the caller passes the owner's own message and when
+# it was sent. It then refuses if the head was pushed after that time, runs every
+# usual check, and records the words, the time and the commit in a PR comment before
+# it merges or queues. The script cannot tell whether the owner said it; the comment
+# is there so the owner can. A relayed or paraphrased OK is not one.
 #
 # MERGE QUEUE. When FACTORY.md sets `ci.merge_queue: { label: <l>, pre_queue: <cmd> }`,
 # `merge` runs every check it always ran, then `<cmd> <n>` (with GH_REPO set; any
@@ -71,7 +81,7 @@
 #   3  status could not be determined (API error) — never treat as green
 #   4  timed out with checks still pending
 #   5  refused: a precondition failed (no gate stamp, dirty tree, behind base or, with a
-#      merge queue, conflicting with it; unreviewed, spec PR, pre-queue check, hook
+#      merge queue, conflicting with it; unreviewed, spec PR without the owner's OK, pre-queue check, hook
 #      deny) — the message says what to do
 #   6  CI failed and the fix-round cap is reached: ask the user
 #   7  status only: CI has not settled yet; set the backstop it names, end the turn
@@ -703,25 +713,81 @@ cmd_handoff() {
   say "PR #$n is no longer attended: the next red CI or review finding labels it and starts the tender."
 }
 
+# is_spec_pr <n> <head_ref> — 0 for a spec PR, 1 for any other. By its files as well as
+# its branch: platform#1637 was a spec PR on a session branch, which the name missed.
+is_spec_pr() {
+  local files
+  if [ -n "$spec_prefix" ] && [ "${2#"$spec_prefix"}" != "$2" ]; then return 0; fi
+  files=$(api "repos/$repo_slug/pulls/$1/files?per_page=100" --paginate --jq '.[] | .status + " " + .filename' 2>/dev/null) \
+    || die 3 "cannot read PR #$1's files, so it may be a spec PR."
+  printf '%s\n' "$files" | grep -qE '^added openspec/changes/[^/]+/proposal\.md$' || return 1
+  ! printf '%s\n' "$files" | grep -qvE '^[a-z]+ openspec/'
+}
+
+# owner_ok_covers <n> <sha> <head_ref> <at> — refuse an OK older than the pushed head.
+# The push time comes from GitHub's activity log: a commit's own dates are the
+# author's clock, and a commit made before the OK can be pushed after it.
+owner_ok_covers() {
+  local pushed
+  pushed=$(api "repos/$repo_slug/activity?ref=refs/heads/$3&per_page=100" 2>/dev/null \
+    | jq -r --arg s "$2" '[.[] | select(.after == $s) | .timestamp] | max // empty' 2>/dev/null)
+  [ -n "$pushed" ] || die 3 "cannot tell when ${2:0:8} was pushed, so cannot tell whether the owner's OK covers it."
+  [[ "$pushed" > "$4" ]] && die 5 "PR #$1's head ${2:0:8} was pushed at $pushed, after the owner's OK at $4." \
+    "Tell the owner what changed and get a new OK."
+  return 0
+}
+
+# record_owner_ok <n> <sha> <at> <words> — one PR comment per OK and commit.
+record_owner_ok() {
+  local marker="<!-- spec-approval v1 sha=$2 at=$3 -->" seen owner out
+  seen=$(api "repos/$repo_slug/issues/$1/comments?per_page=100" --paginate --jq '.[].body' 2>/dev/null) \
+    || die 3 "cannot read PR #$1's comments."
+  case $seen in *"$marker"*) return 0 ;; esac
+  owner=$(factory_value owner)
+  out=$(api -X POST "repos/$repo_slug/issues/$1/comments" -f "body=${owner:-The owner} approved landing this spec at $3:
+
+$(printf '%s\n' "$4" | sed 's/^/> /')
+
+This covers commit $2. A later push needs a new OK. Recorded by pr-cycle.sh from the message; if it is wrong, say so here.
+$marker" 2>&1) || die 3 "could not record the owner's OK on PR #$1, so it is NOT merged or queued: $out"
+}
+
 cmd_merge() {
   local n=$1 dispositioned=no delete_branch=no pr sha head_ref base required checks missing verdict_rc out
+  local ok_at='' ok_words='' spec=no
   shift
   while [ $# -gt 0 ]; do
     case $1 in
       --dispositioned) dispositioned=yes ;;
       --delete-branch) delete_branch=yes ;;
+      --owner-approved-at|--owner-words)
+        [ $# -ge 2 ] || die 2 "merge: $1 needs a value."
+        if [ "$1" = --owner-words ]; then ok_words=$2; else ok_at=$2; fi
+        shift ;;
       *) die 2 "merge: unknown argument '$1'." ;;
     esac
     shift
   done
+  if [ -n "$ok_at$ok_words" ]; then
+    [ -n "${ok_words//[[:space:]]/}" ] || die 2 "merge: --owner-words must be the owner's own message."
+    [[ "$ok_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+      || die 2 "merge: --owner-approved-at must be when the owner wrote it, in UTC, like 2026-01-02T15:04:05Z."
+    [[ "$ok_at" > "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ]] && die 2 "merge: --owner-approved-at $ok_at is in the future."
+  fi
   pr=$(pr_json "$n")
   sha=$(printf '%s' "$pr" | jq -r .head.sha)
   head_ref=$(printf '%s' "$pr" | jq -r .head.ref)
   base=$(printf '%s' "$pr" | jq -r .base.ref)
   [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || die 5 "PR #$n is not open."
   [ "$(printf '%s' "$pr" | jq -r .draft)" = true ] && die 5 "PR #$n is a draft; ship it first."
-  if [ -n "$spec_prefix" ] && [ "${head_ref#"$spec_prefix"}" != "$head_ref" ]; then
-    die 5 "PR #$n is a spec PR ($head_ref). The repo owner merges those, never an agent."
+  is_spec_pr "$n" "$head_ref" && spec=yes
+  if [ "$spec" = yes ]; then
+    [ -n "$ok_at" ] || die 5 "PR #$n is a spec PR ($head_ref). It lands only on the owner's explicit OK for this PR." \
+      "Without one, stop and ask. With one: merge $n --owner-approved-at <when they wrote it, UTC> --owner-words \"<their message, verbatim>\"." \
+      "Never add the queue label by hand instead."
+    owner_ok_covers "$n" "$sha" "$head_ref" "$ok_at"
+  elif [ -n "$ok_at" ]; then
+    die 2 "PR #$n is not a spec PR; merge it without --owner-approved-at."
   fi
 
   # Required checks come from the base branch's ruleset, so this follows the
@@ -744,6 +810,7 @@ cmd_merge() {
     *) die 5 "no review recorded for ${sha:0:8}. Do not merge an unreviewed head." ;;
   esac
 
+  [ "$spec" = yes ] && record_owner_ok "$n" "$sha" "$ok_at" "$ok_words"
   if queue_on; then queue_pr "$n" "$delete_branch"; return 0; fi
 
   out=$(api -X PUT "repos/$repo_slug/pulls/$n/merge" -f merge_method=merge -f sha="$sha" 2>&1) \
@@ -795,5 +862,5 @@ case $sub in
   handoff) need_pr "${1-}"; cmd_handoff "$1" ;;
   merge)   need_pr "${1-}"; cmd_merge "$@" ;;
   unqueue) need_pr "${1-}"; cmd_unqueue "$1" ;;
-  *) die 2 "usage: pr-cycle.sh gate | open [--base B] --title T --body-file F | ready|unready|unqueue|status|wait|handoff <n> | ship <n> [--wait] | merge <n> [--dispositioned] [--delete-branch]" ;;
+  *) die 2 "usage: pr-cycle.sh gate | open [--base B] --title T --body-file F | ready|unready|unqueue|status|wait|handoff <n> | ship <n> [--wait] | merge <n> [--dispositioned] [--delete-branch] [--owner-approved-at T --owner-words W]" ;;
 esac
