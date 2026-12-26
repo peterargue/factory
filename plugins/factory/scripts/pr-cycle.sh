@@ -553,10 +553,11 @@ cmd_status() {
 # The verdict is `queued`, `waiting` or `dequeued`. Seen on platform: a labelled PR
 # that Mergify has not taken into the queue keeps a neutral run whose summary state
 # is "waiting" ("This pull request can be added to the merge queue"); that is
-# `waiting`, not `queued`. UNCONFIRMED until platform task 1.4: the queued, merged
-# and dequeued runs; until then a run that concluded failure or cancelled is a
-# dequeue and anything else is queued. The state is base64url JSON after
-# `mergify.v1.` in output.summary.
+# `waiting`, not `queued`. A dequeue can conclude neutral, like a queued run, with no
+# state in its summary (platform #1664, #1724); only its title, "Dequeued — <reason>",
+# tells them apart. A run that concluded failure or cancelled is a dequeue too, and
+# anything else is queued. The state is base64url JSON after `mergify.v1.` in
+# output.summary.
 queue_check_state() {
   local enc st verdict=queued
   enc=$(printf '%s' "$1" | jq -r '.output.summary // ""' | grep -o 'mergify\.v1\.[A-Za-z0-9_-]*' | head -1)
@@ -565,6 +566,7 @@ queue_check_state() {
   st=$(printf '%s' "$enc" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r '.state // empty' 2>/dev/null)
   [ "$st" = waiting ] && verdict=waiting
   case $(printf '%s' "$1" | jq -r '.conclusion // ""') in failure|cancelled) verdict=dequeued ;; esac
+  case $(printf '%s' "$1" | jq -r '.output.title // ""') in Dequeued*) verdict=dequeued ;; esac
   printf '%s\t%s\n' "$verdict" "$st"
 }
 
