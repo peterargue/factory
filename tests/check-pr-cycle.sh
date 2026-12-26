@@ -373,6 +373,12 @@ ok_if "...through Mergify's queue endpoint" grep -qx "url https://api.mergify.co
 ok_if "...without a key of its own (the network secret adds it)" grep -q "header Authorization: Bearer added-by-network-secret" "$fix/curl-calls"
 ok_if "...and still labels it" called "labels\[\]=queue"
 ok_if "...and says so" grep -q "asked Mergify to requeue #7" "$work/out"
+# Mergify concludes some dequeues neutral (platform #1664): merge must still requeue.
+neutral_dq=$(printf '%s' "$dq_run" | jq '.conclusion = "neutral" | .output.title = "Dequeued — checks failed"')
+runs "[$green_runs,$neutral_dq]"; : >"$fix/curl-calls"
+expect "merge on a PR dropped with a neutral check requeues it" 0 "$(run merge 7)"
+ok_if "...through Mergify's queue endpoint" grep -q "/merge-queue/pull/7/queue" "$fix/curl-calls"
+runs "[$green_runs,$dq_run]"
 echo 400 >"$fix/curl-code"; echo '{"error_code":"PULL_REQUEST_ALREADY_QUEUED"}' >"$fix/curl-body"
 expect "a requeue of a PR already back in the queue is fine" 0 "$(run merge 7)"
 echo 403 >"$fix/curl-code"; echo '{"error_code":"APPLICATION_KEY_REFUSED"}' >"$fix/curl-body"
@@ -443,6 +449,11 @@ ok_if "...that names Mergify's reason" grep -q "dequeued: The batch failed its c
 runs "[$(mq_run cancelled completed "Removed by a push")]"
 expect "a cancelled queue check is a dequeue" 1 "$(run status 7)"
 ok_if "...that names Mergify's reason" grep -q "dequeued: Removed by a push" "$work/out"
+# Seen on platform #1664, 2026-12-26: a dequeue that concluded neutral, with no state
+# in its summary and the queue label still on.
+runs "[$(mq_run neutral completed "Dequeued — checks failed")]"
+expect "a neutral check titled Dequeued is a dequeue" 1 "$(run status 7)"
+ok_if "...that names Mergify's reason" grep -q "dequeued: Dequeued — checks failed" "$work/out"
 # Mergify took the label off: still a dequeue, though the PR no longer carries it.
 pr_fixture false work '[]'
 runs "[$(mq_run neutral completed "Waiting for conditions")]"
