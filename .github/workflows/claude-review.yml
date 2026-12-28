@@ -59,7 +59,9 @@ jobs:
     # on a self-hosted VM's per-runner HOMEs do not race.
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     # A draft is not ready to be reviewed; `ready_for_review` brings it back.
-    if: ${{ !github.event.pull_request.draft }}
+    # A Mergify batch PR only carries PRs that were each reviewed already, and
+    # the action refuses its bot author, so its review could only fail.
+    if: ${{ !github.event.pull_request.draft && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     # Cloudflare kills review sessions that hang; ours silently burned a
     # 25-minute slot more than once. A stuck run must end, not linger.
     timeout-minutes: 30
