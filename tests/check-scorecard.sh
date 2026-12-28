@@ -2,7 +2,7 @@
 # scorecard.sh counts what the scorecard says it counts. A stub gh serves one
 # week's fixture: two PRs merged in the window (one passed CI first time and was
 # pushed again after ready; one went green only on a rerun), one merged before the
-# window, one closed unmerged, a failed review run that hit the usage limit, and one
+# window, one closed unmerged, one merge queue batch PR (not work of its own), a failed review run that hit the usage limit, and one
 # saved project thread with a message ask, a decision card and a usage-limit note.
 set -euo pipefail
 script=$(cd -- "$(dirname -- "$0")/../plugins/factory/scripts" && pwd -P)/scorecard.sh
@@ -27,6 +27,7 @@ cat > "$tmp/fx/pulls.json" <<'EOF'
 [{"number":1,"title":"one","base":{"ref":"main"},"head":{"ref":"b1"},"created_at":"2026-11-13T10:00:00Z","merged_at":"2026-11-14T10:00:00Z","updated_at":"2026-11-14T10:00:00Z"},
  {"number":2,"title":"two","base":{"ref":"feature/x"},"head":{"ref":"b2"},"created_at":"2026-11-15T10:00:00Z","merged_at":"2026-11-15T12:00:00Z","updated_at":"2026-11-15T12:00:00Z"},
  {"number":3,"title":"old","base":{"ref":"main"},"head":{"ref":"b3"},"created_at":"2026-11-01T10:00:00Z","merged_at":"2026-11-02T10:00:00Z","updated_at":"2026-11-13T00:00:00Z"},
+ {"number":5,"title":"merge queue: merged #1","base":{"ref":"main"},"head":{"ref":"mergify/merge-queue/0a1b"},"created_at":"2026-11-14T09:30:00Z","merged_at":"2026-11-14T10:00:00Z","updated_at":"2026-11-14T10:00:00Z"},
  {"number":4,"title":"closed","base":{"ref":"main"},"head":{"ref":"b4"},"created_at":"2026-11-13T10:00:00Z","merged_at":null,"updated_at":"2026-11-13T11:00:00Z"}]
 EOF
 cat > "$tmp/fx/runs-b1.json" <<'EOF'

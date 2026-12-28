@@ -62,13 +62,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          EVENT_PATH: ${{ github.event_path }}
           CI_WORKFLOW: CI                  # must match the first name under `workflows:`
           REVIEW_WORKFLOW: Claude PR Review   # and the second
           QUEUE_CHECK: Mergify Merge Queue    # the merge queue's check run on a PR head
         run: |
+          # The runner always sets GITHUB_EVENT_PATH; the github.event_path
+          # expression rendered empty, so every run failed at the first jq.
+          EVENT_PATH=${EVENT_PATH:-$GITHUB_EVENT_PATH}
           # --- factory-signal script start ---
-          set -uo pipefail
+          # Actions runs this with `bash -e`; off, or a grep that finds nothing ends
+          # the run red with no message.
+          set +e -uo pipefail
           ev() { jq -r "$1" "$EVENT_PATH"; }
           say() { echo "factory-signal: $*"; }
 
