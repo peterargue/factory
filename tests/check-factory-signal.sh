@@ -86,11 +86,12 @@ marker() { # outcome sha
 }
 check() { # label event want-label-or-none
   : >"$fix/calls"
-  EVENT=$2 EVENT_PATH="$work/event.json" bash "$work/signal.sh" >"$work/out" 2>&1
-  local got=none
+  # `bash -e`, as Actions runs a step: a script that dies half way shows a red run.
+  EVENT=$2 EVENT_PATH="$work/event.json" bash -e "$work/signal.sh" >"$work/out" 2>&1
+  local rc=$? got=none
   grep -q "^POST repos/acme/widget/issues/7/labels" "$fix/calls" && got=$(sed -n 's/^  labels\[\]=//p' "$fix/calls" | head -1)
-  if [ "$got" = "$3" ]; then echo "ok   [$1]"; else
-    echo "FAIL [$1] labelled '$got', want '$3'"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); fi
+  if [ "$got" = "$3" ] && [ "$rc" = 0 ]; then echo "ok   [$1]"; else
+    echo "FAIL [$1] labelled '$got', want '$3'; exit $rc, want 0"; sed 's/^/    /' "$work/out"; fails=$((fails + 1)); fi
 }
 
 pr false "$head" '[]'
@@ -113,6 +114,8 @@ run_event "Claude PR Review" success "$head"
 marker findings "$head";                    check "review findings on the head" workflow_run factory:review-findings
 marker clean "$head";                       check "a clean review" workflow_run none
 marker findings "$old";                     check "findings for an older commit" workflow_run none
+echo '[]' >"$fix/repos_acme_widget_issues_7_comments_per_page_100.json"
+check "a review that left no marker (skipped on a draft, or refused)" workflow_run none
 
 review_event changes_requested User;        check "a person requests changes" pull_request_review factory:review-findings
 review_event changes_requested Bot;         check "a bot's review event" pull_request_review none
