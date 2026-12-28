@@ -11,7 +11,8 @@
 # What each number means (count them the same way every week):
 #
 #   prs_merged        PRs merged in [since, until), into any base. `into_default` is
-#                     the subset merged into the default branch.
+#                     the subset merged into the default branch. The merge queue's own
+#                     batch PRs are left out: they only carry PRs counted already.
 #   first_pass_ci     Of merged PRs that ran CI, the share whose first CI round passed:
 #                     every non-review workflow on the first head SHA that ran CI
 #                     concluded success on attempt 1. A rerun to green is not a pass.
@@ -147,7 +148,8 @@ page=1
 while :; do
   batch=$(api "repos/$repo/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$page") || exit 3
   merged=$(jq -c --argjson m "$merged" --arg s "$since" --arg u "$until" \
-    '$m + [.[] | select(.merged_at != null and .merged_at >= $s and .merged_at < $u)
+    '$m + [.[] | select(.merged_at != null and .merged_at >= $s and .merged_at < $u
+                       and (.head.ref | startswith("mergify/merge-queue/") | not))
           | {number, title, base: .base.ref, branch: .head.ref, created_at, merged_at}]' <<<"$batch")
   [ "$(jq 'length' <<<"$batch")" -lt 100 ] && break
   [ "$(jq -r --arg s "$since" 'last.updated_at < $s' <<<"$batch")" = true ] && break
