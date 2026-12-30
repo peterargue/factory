@@ -60,8 +60,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     # A draft is not ready to be reviewed; `ready_for_review` brings it back.
     # A Mergify batch PR only carries PRs that were each reviewed already, and
-    # the action refuses its bot author, so its review could only fail.
-    if: ${{ !github.event.pull_request.draft && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
+    # the action refuses its bot author, so its review could only fail. A batch PR
+    # is one Mergify opened from this repository: the branch name alone is anyone's
+    # to pick, and a skipped required check counts as passed.
+    if: ${{ !github.event.pull_request.draft && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.head.repo.full_name == github.repository) }}
     # Cloudflare kills review sessions that hang; ours silently burned a
     # 25-minute slot more than once. A stuck run must end, not linger.
     timeout-minutes: 30

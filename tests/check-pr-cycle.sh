@@ -132,6 +132,12 @@ pr_fixture false work
 wfruns '[{"status":"completed","conclusion":"skipped"}]'
 runs '[{"id":1,"name":"Go","status":"completed","conclusion":"skipped","html_url":"u"}]'
 expect "draft-time skips alone are not green" 3 "$(run wait 7)"
+# The same window in a repo whose CI reads the live draft state: that one job ran.
+wfruns '[{"status":"completed","conclusion":"success"}]'
+runs '[{"id":1,"name":"Go","status":"completed","conclusion":"skipped","html_url":"u"},
+       {"id":2,"name":"Read draft state","status":"completed","conclusion":"success","html_url":"u"}]'
+expect "a draft-state read alone is not green" 3 "$(run wait 7)"
+expect "a draft-state read alone is not settled" 7 "$(run status 7)"
 wfruns '[{"status":"completed","conclusion":"skipped"},{"status":"in_progress","conclusion":null}]'
 expect "a ready run still going is not green" 4 "$(PR_CYCLE_TIMEOUT=0 run wait 7)"
 wfruns '[{"status":"completed","conclusion":"skipped"},{"status":"completed","conclusion":"success"}]'

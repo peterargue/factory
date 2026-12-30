@@ -60,6 +60,10 @@ pr open false "" '[]'
 wf '[{"status":"completed","conclusion":"skipped","updated_at":"t0"}]'
 cr '[]'
 expect "draft-time skips are not CI" "state=ci-none" 0
+wf '[{"status":"completed","conclusion":"success","updated_at":"t0"}]'
+cr '[{"id":1,"name":"Go","status":"completed","conclusion":"skipped"},{"id":2,"name":"Read draft state","status":"completed","conclusion":"success"}]'
+expect "a draft-state read alone is not CI" "state=ci-none" 0
+cr '[]'
 wf '[{"status":"completed","conclusion":"skipped","updated_at":"t0"},{"status":"in_progress","conclusion":null,"run_started_at":"2026-12-05T12:00:00Z","updated_at":"t1"}]'
 expect "a run still going" "state=ci-running sha=abcdef01 since=2026-12-05T12:00:00Z" 0
 wf '[{"status":"completed","conclusion":"success","run_started_at":"s","updated_at":"2026-12-05T12:30:00Z"}]'
