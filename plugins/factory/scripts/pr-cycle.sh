@@ -220,11 +220,16 @@ label_rm() { # <n> <label>
 # decided, so check-pr-cycle.sh runs them through real jq against fixtures.
 #
 # Latest run per check name only: a re-run leaves the old failed run in the list.
+#
+# "Read draft state" is the job a repo's CI runs when an event says draft, to ask
+# whether the PR still is one. On a draft it is the only job that runs, so it gets
+# a bucket of its own: it is never a check result, whatever it concluded.
 # shellcheck disable=SC2016
 runs_filter='
   [.check_runs[]] | group_by(.name) | map(max_by(.id)) | map({
     name,
     bucket: (if .status != "completed" then "pending"
+             elif .name == "Read draft state" and .conclusion != "skipped" then "draft-state"
              elif (.conclusion == "success" or .conclusion == "neutral") then "pass"
              elif .conclusion == "skipped" then "skipping"
              elif .conclusion == "cancelled" then "cancel"
@@ -455,6 +460,12 @@ ci_read() {
   ci_checks=$(checks_for "$ci_sha") || die 3 "cannot read checks for ${ci_sha:0:8}. Do not treat this as a pass."
   ci_total=$(printf '%s' "$ci_checks" | jq length)
   pending=$(printf '%s' "$ci_checks" | jq '[.[] | select(.bucket == "pending")] | length')
+  # A draft-time run that only read the draft state completed as `success`; it is
+  # no more CI than a run that was skipped whole.
+  if [ "$wf" = settled ] && printf '%s' "$ci_checks" | jq -e \
+    'any(.[]; .bucket == "draft-state") and all(.[]; .bucket == "draft-state" or .bucket == "skipping")' >/dev/null; then
+    wf=none
+  fi
   case $wf in
     none) return 11 ;;
     settled) [ "$pending" -eq 0 ] && return 0 ;;

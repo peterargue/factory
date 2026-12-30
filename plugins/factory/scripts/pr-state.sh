@@ -69,6 +69,13 @@ checks=$(api "repos/$slug/commits/$sha/check-runs?per_page=100" 2>/dev/null) || 
 # check name wins, and settled means every real run completed.
 real=$(printf '%s' "$runs" | jq '[.workflow_runs[] | select(.conclusion != "skipped")]')
 [ "$(printf '%s' "$real" | jq length)" -eq 0 ] && out ci-none ""
+# A draft-time run whose one real job read the draft state is not CI either.
+if printf '%s' "$checks" | jq -e '[.check_runs[]] | group_by(.name) | map(max_by(.id))
+  | any(.[]; .name == "Read draft state" and .conclusion == "success")
+    and all(.[]; .name == "Read draft state" or .conclusion == "skipped")' >/dev/null \
+  && printf '%s' "$real" | jq -e 'all(.[]; .status == "completed")' >/dev/null; then
+  out ci-none ""
+fi
 going=$(printf '%s' "$real" | jq '[.[] | select(.status != "completed")]')
 if [ "$(printf '%s' "$going" | jq length)" -gt 0 ]; then
   out ci-running "$(printf '%s' "$going" | jq -r '[.[] | (.run_started_at // .created_at)] | min')"
